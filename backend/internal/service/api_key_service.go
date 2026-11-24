@@ -578,6 +578,25 @@ func (s *APIKeyService) Create(ctx context.Context, userID int64, req CreateAPIK
 		}
 	}
 
+	apiKey, err := s.insertAPIKey(ctx, userID, req, key)
+	if err != nil {
+		// 并发创建可能在校验之后抢到同一个 Key（唯一约束冲突），
+		// 对外仍返回同一个通用错误，避免泄露存在性。
+		if isCustomKey && errors.Is(err, ErrAPIKeyExists) {
+			s.incrementAPIKeyErrorCount(ctx, userID)
+			slog.Warn("custom_api_key_rejected", "user_id", userID, "reason", "already_exists")
+			return nil, ErrAPIKeyUnavailable
+		}
+		return nil, err
+	}
+	s.InvalidateAuthCacheByKey(ctx, apiKey.Key)
+	s.compileAPIKeyIPRules(apiKey)
+	return apiKey, nil
+}
+
+// insertAPIKey shares creation limits and initial fields with ensure. Its
+// caller owns cache invalidation so transactional writes can commit first.
+func (s *APIKeyService) insertAPIKey(ctx context.Context, userID int64, req CreateAPIKeyRequest, key string) (*APIKey, error) {
 	if err := s.checkAPIKeyCreateLimits(ctx, userID); err != nil {
 		return nil, err
 	}
@@ -605,18 +624,8 @@ func (s *APIKeyService) Create(ctx context.Context, userID int64, req CreateAPIK
 	}
 
 	if err := s.apiKeyRepo.Create(ctx, apiKey); err != nil {
-		// 并发创建可能在校验之后抢到同一个 Key（唯一约束冲突），
-		// 对外仍返回同一个通用错误，避免泄露存在性。
-		if isCustomKey && errors.Is(err, ErrAPIKeyExists) {
-			s.incrementAPIKeyErrorCount(ctx, userID)
-			slog.Warn("custom_api_key_rejected", "user_id", userID, "reason", "already_exists")
-			return nil, ErrAPIKeyUnavailable
-		}
 		return nil, fmt.Errorf("create api key: %w", err)
 	}
-
-	s.InvalidateAuthCacheByKey(ctx, apiKey.Key)
-	s.compileAPIKeyIPRules(apiKey)
 
 	return apiKey, nil
 }
