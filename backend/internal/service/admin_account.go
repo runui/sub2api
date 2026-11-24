@@ -600,9 +600,6 @@ func (s *adminServiceImpl) CreateAccount(ctx context.Context, input *CreateAccou
 
 	// 绑定分组
 	groupIDs := input.GroupIDs
-	if input.Platform == PlatformFal && len(groupIDs) != 0 {
-		return nil, infraerrors.BadRequest("INVALID_FAL_ACCOUNT", "bind fal accounts using fal_video.routes, not account groups")
-	}
 	// 如果没有指定分组,自动绑定对应平台的默认分组
 	if len(groupIDs) == 0 && !input.SkipDefaultGroupBind && input.Platform != PlatformFal {
 		defaultGroupName := input.Platform + "-default"
@@ -703,9 +700,6 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 	}
 	if account.Platform == PlatformFal && input.Type != "" && input.Type != AccountTypeAPIKey {
 		return nil, infraerrors.BadRequest("INVALID_FAL_ACCOUNT", "fal accounts require apikey credentials")
-	}
-	if account.Platform == PlatformFal && input.GroupIDs != nil && len(*input.GroupIDs) != 0 {
-		return nil, infraerrors.BadRequest("INVALID_FAL_ACCOUNT", "bind fal accounts using fal_video.routes, not account groups")
 	}
 	// B2-③ 保存期无价门禁的触发判定快照：必须在应用本次请求的变更之前采集。
 	prevPlatform := account.Platform
@@ -1240,13 +1234,12 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 	}
 
 	needMixedChannelCheck := input.GroupIDs != nil && !input.SkipMixedChannelCheck
-	assigningGroups := input.GroupIDs != nil && len(*input.GroupIDs) > 0
 
 	// 预取所有目标账号，供凭据守卫/代理守卫/混合渠道检查/ollama_cloud 保存期门禁共用，
 	// 避免多次 DB 查询。ollama_cloud 门禁需要读到「变更后状态」（credentials/extra 合并、
 	// status/schedulable 切换），所以携带这些输入时也必须预取。
 	var cachedTargets []*Account
-	if len(input.Credentials) > 0 || input.ProxyID != nil || needMixedChannelCheck || assigningGroups || openAISettings.any() || input.ProbeEnabled != nil || input.RateMultiplier != nil || input.Schedulable != nil || input.Status != "" || len(input.Extra) > 0 {
+	if len(input.Credentials) > 0 || input.ProxyID != nil || needMixedChannelCheck || openAISettings.any() || input.ProbeEnabled != nil || input.RateMultiplier != nil || input.Schedulable != nil || input.Status != "" || len(input.Extra) > 0 {
 		loaded, err := s.accountRepo.GetByIDs(ctx, input.AccountIDs)
 		if err != nil {
 			return nil, err
@@ -1257,9 +1250,6 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 	for _, account := range cachedTargets {
 		if account != nil {
 			if account.Platform == PlatformFal {
-				if input.GroupIDs != nil && len(*input.GroupIDs) > 0 {
-					return nil, infraerrors.BadRequest("INVALID_FAL_ACCOUNT", "bind fal accounts using fal_video.routes, not account groups")
-				}
 				if _, updating := input.Credentials["api_key"]; updating && !hasFalVideoAPIKey(input.Credentials) {
 					return nil, infraerrors.BadRequest("INVALID_FAL_ACCOUNT", "fal accounts require credentials.api_key")
 				}
