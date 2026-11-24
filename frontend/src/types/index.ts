@@ -702,6 +702,7 @@ export type CompositeRouteEndpoint =
   | 'chat_completions'
   | 'embeddings'
   | 'images'
+  | 'videos'
   | 'gemini'
 
 export type CompositeRouteSource = 'route' | 'account_model' | 'account_pool' | 'detector' | string

@@ -15,6 +15,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/domain"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/xai"
 	"github.com/gin-gonic/gin"
@@ -480,7 +481,16 @@ func openAICompatibleAccountEligibilityFailureReasonBeforeProfit(ctx context.Con
 	if account == nil {
 		return "account_nil"
 	}
-	if source, ok := CompositeRouteSourceFromContext(ctx); ok && source == CompositeRouteSourceAccount {
+	// Video model ownership is group-scoped even in simple mode, where the
+	// generic scheduling pool may contain accounts from other groups.
+	if requiredCapability == OpenAIEndpointCapabilityGrokVideoGeneration {
+		if group, ok := ctx.Value(ctxkey.Group).(*Group); ok && group != nil && !account.matchesSchedulingGroup(&group.ID) {
+			return "group_mismatch"
+		}
+	}
+	// Enforce the composite route's account claim tier before scheduling. Video
+	// routes use group membership and the native video model check instead.
+	if source, ok := CompositeRouteSourceFromContext(ctx); ok && source == CompositeRouteSourceAccount && requiredCapability != OpenAIEndpointCapabilityGrokVideoGeneration {
 		if publicModel, modelOK := RequestedPublicModelFromContext(ctx); modelOK && !CompositeAccountMeetsClaimTier(ctx, account, publicModel) {
 			return "account_model_not_owned"
 		}
@@ -525,6 +535,9 @@ func openAICompatibleAccountEligibilityFailureReasonBeforeProfit(ctx context.Con
 		}
 	}
 	if requestedModel != "" && !openAISchedulingModelSupported(ctx, account, requestedModel, requireCompact) {
+		return "model_not_supported"
+	}
+	if requiredCapability == OpenAIEndpointCapabilityGrokVideoGeneration && !account.SupportsNativeVideoModel(requestedModel) {
 		return "model_not_supported"
 	}
 	if !account.SupportsOpenAIEndpointCapability(requiredCapability) {
