@@ -124,6 +124,7 @@ func provideCleanup(
 	geminiCachedContent *service.GeminiCachedContentService,
 	batchImageCleanup *service.BatchImageCleanupService,
 	batchImageWorker *service.BatchImageWorkerRuntime,
+	falVideo *service.FalVideoService,
 	pricing *service.PricingService,
 	emailQueue *service.EmailQueueService,
 	billingCache *service.BillingCacheService,
@@ -178,6 +179,7 @@ func provideCleanup(
 		geminiCachedContent,
 		batchImageCleanup,
 		batchImageWorker,
+		falVideo,
 		pricing,
 		emailQueue,
 		billingCache,
@@ -234,6 +236,7 @@ func provideAppLifecycle(
 	geminiCachedContent *service.GeminiCachedContentService,
 	batchImageCleanup *service.BatchImageCleanupService,
 	batchImageWorker *service.BatchImageWorkerRuntime,
+	falVideo *service.FalVideoService,
 	pricing *service.PricingService,
 	emailQueue *service.EmailQueueService,
 	billingCache *service.BillingCacheService,
@@ -338,6 +341,12 @@ func provideAppLifecycle(
 		{"BatchImageWorkerRuntime", func() error {
 			if batchImageWorker != nil {
 				batchImageWorker.Stop()
+			}
+			return nil
+		}},
+		{"FalVideoService", func() error {
+			if falVideo != nil {
+				falVideo.Stop()
 			}
 			return nil
 		}},
