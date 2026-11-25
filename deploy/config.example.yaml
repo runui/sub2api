@@ -356,8 +356,6 @@ gateway:
   # 或账号 extra.codex_video_read_bridge 按「账号 -> 渠道 -> 全局」优先级覆写。
   # 暂存 MP4 仅驻留单实例进程内存（不落盘、不写 Redis），多副本部署需在负载均衡层按 Authorization 保持会话亲和。
   codex_video_read_bridge_enabled: false
-  # Enable new fal video profiles. Legacy fal jobs and status/download are unaffected.
-  fal_video_profiles_enabled: false
   # Optional: template file used to build the final top-level Codex `instructions`.
   # 可选：用于构建最终 Codex 顶层 `instructions` 的模板文件路径。
   #

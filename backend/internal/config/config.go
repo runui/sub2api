@@ -1069,8 +1069,6 @@ const (
 
 // GatewayConfig API网关相关配置
 type GatewayConfig struct {
-	// FalVideoProfilesEnabled gates new profile submissions, not legacy jobs or replay.
-	FalVideoProfilesEnabled bool `mapstructure:"fal_video_profiles_enabled"`
 	// MinOutputTokens is the minimum max_output_tokens used when
 	// converting Chat Completions or Anthropic requests to Responses.
 	MinOutputTokens int `mapstructure:"min_output_tokens"`
@@ -2600,7 +2598,6 @@ func setDefaults() {
 	viper.SetDefault("gateway.disable_codex_originator_normalization", false)
 	viper.SetDefault("gateway.codex_image_generation_bridge_enabled", false)
 	viper.SetDefault("gateway.codex_video_read_bridge_enabled", false)
-	viper.SetDefault("gateway.fal_video_profiles_enabled", false)
 	viper.SetDefault("gateway.openai_passthrough_allow_timeout_headers", false)
 	viper.SetDefault("gateway.openai_compact_model", "gpt-5.5")
 	viper.SetDefault("gateway.live.max_session_duration_seconds", 3600)
