@@ -1429,12 +1429,14 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 func (h *GatewayHandler) Models(c *gin.Context) {
 	apiKey, _ := middleware2.GetAPIKeyFromContext(c)
 
+	var group *service.Group
 	var groupID *int64
 	var platform string
 
 	if apiKey != nil && apiKey.Group != nil {
-		groupID = &apiKey.Group.ID
-		platform = apiKey.Group.Platform
+		group = apiKey.Group
+		groupID = &group.ID
+		platform = group.Platform
 	}
 	ctx := c.Request.Context()
 	if forcedPlatform, ok := middleware2.GetForcePlatformFromContext(c); ok && strings.TrimSpace(forcedPlatform) != "" {
@@ -1449,13 +1451,26 @@ func (h *GatewayHandler) Models(c *gin.Context) {
 	}
 
 	filter := h.gatewayService.ChannelModelFilter(ctx, groupID)
+	var videoModels []string
+	if group != nil && platform == group.Platform {
+		// A video catalog lookup failure must not break existing model discovery.
+		videoModels, _ = h.gatewayService.ListVideoModels(c.Request.Context(), group)
+	}
+	withVideo := func(ids []string) []string {
+		if len(videoModels) == 0 {
+			return ids
+		}
+		return mergeModelIDs(ids, videoModels)
+	}
+
 	if platform == service.PlatformComposite {
 		models := h.compositeAvailableModels(c.Request.Context(), groupID, "", true)
 		if len(models) == 0 {
 			models = defaultModelIDsForPlatform(platform)
 		}
-		if apiKey != nil && apiKey.Group != nil && apiKey.Group.ModelAllowlistEnabled() {
-			models = apiKey.Group.ModelAllowlist.FilterForListing(models)
+		models = withVideo(models)
+		if group.ModelAllowlistEnabled() {
+			models = group.ModelAllowlist.FilterForListing(models)
 		}
 		writeModelsList(c, platform, filter.FilterIDs(models))
 		return
@@ -1464,10 +1479,6 @@ func (h *GatewayHandler) Models(c *gin.Context) {
 	// Get available models from account configurations for the selected group platform.
 	availableModels := h.gatewayService.GetAvailableModels(c.Request.Context(), groupID, platform)
 	if platform == service.PlatformAnthropic {
-		var group *service.Group
-		if apiKey != nil {
-			group = apiKey.Group
-		}
 		source := availableModels
 		if group != nil && group.ModelAllowlistEnabled() {
 			source = modelListingSource(platform, availableModels, defaultModelIDsForPlatform(platform))
@@ -1479,44 +1490,50 @@ func (h *GatewayHandler) Models(c *gin.Context) {
 			availableModels = expanded
 		}
 	}
-	if apiKey != nil && apiKey.Group != nil && apiKey.Group.ModelAllowlistEnabled() {
+	if group.ModelAllowlistEnabled() {
 		source := modelListingSource(platform, availableModels, defaultModelIDsForPlatform(platform))
-		writeAllowlistedModelsList(c, platform, filter.FilterIDs(apiKey.Group.ModelAllowlist.FilterForListing(source)))
+		writeAllowlistedModelsList(c, platform, filter.FilterIDs(group.ModelAllowlist.FilterForListing(withVideo(source))))
 		return
 	}
 
 	if len(availableModels) > 0 || (platform == service.PlatformOpenAI && availableModels != nil) {
-		writeModelsList(c, platform, filter.FilterIDs(availableModels))
+		writeModelsList(c, platform, filter.FilterIDs(withVideo(availableModels)))
 		return
 	}
 
 	// Fallback to default models
 	if platform == service.PlatformOpenAI {
+		if len(videoModels) > 0 {
+			writeOpenAIModelsList(c, filter.FilterIDs(withVideo(openai.DefaultModelIDs())))
+			return
+		}
 		writeModelsListResponse(c, filterDefaultModels(openai.DefaultModels, filter, func(m openai.Model) string { return m.ID }))
 		return
 	}
 
 	if platform == service.PlatformGemini {
-		writeModelsListResponse(c, filterDefaultModels(geminicli.DefaultModels, filter, func(m geminicli.Model) string { return m.ID }))
+		defaults := filterDefaultModels(geminicli.DefaultModels, filter, func(m geminicli.Model) string { return m.ID })
+		writeModelsListWithExtraIDs(c, defaults, filter.FilterIDs(videoModels), func(model geminicli.Model) string { return model.ID })
 		return
 	}
 	if platform == service.PlatformGrok {
-		writeGrokModelsList(c, filter.FilterIDs(xai.DefaultModelIDs()))
+		writeGrokModelsList(c, filter.FilterIDs(withVideo(xai.DefaultModelIDs())))
 		return
 	}
 	if platform == service.PlatformTypeSafe {
-		writeModelsList(c, platform, filter.FilterIDs([]string{typesafe.JevLatestModel}))
+		writeModelsList(c, platform, filter.FilterIDs(withVideo([]string{typesafe.JevLatestModel})))
 		return
 	}
 
 	// ollama_cloud 账号侧清单缺失时回落实测默认目录（DefaultOllamaCloudModelIDs），
 	// 不得回落 Claude 默认模型。
 	if platform == service.PlatformOllamaCloud {
-		writeModelsList(c, platform, filter.FilterIDs(service.DefaultOllamaCloudModelIDs()))
+		writeModelsList(c, platform, filter.FilterIDs(withVideo(service.DefaultOllamaCloudModelIDs())))
 		return
 	}
 
-	writeModelsListResponse(c, filterDefaultModels(claude.DefaultModels, filter, func(m claude.Model) string { return m.ID }))
+	defaults := filterDefaultModels(claude.DefaultModels, filter, func(m claude.Model) string { return m.ID })
+	writeModelsListWithExtraIDs(c, defaults, filter.FilterIDs(videoModels), func(model claude.Model) string { return model.ID })
 }
 
 // Keep platform metadata intact and leave the shared default catalog untouched.
@@ -1531,6 +1548,25 @@ func filterDefaultModels[T any](models []T, filter service.ChannelModelFilter, i
 		}
 	}
 	return out
+}
+
+func writeModelsListWithExtraIDs[T any](c *gin.Context, defaults []T, extra []string, modelID func(T) string) {
+	if len(extra) == 0 {
+		writeModelsListResponse(c, defaults)
+		return
+	}
+	seen := make(map[string]struct{}, len(defaults))
+	models := make([]any, 0, len(defaults)+len(extra))
+	for _, model := range defaults {
+		seen[modelID(model)] = struct{}{}
+		models = append(models, model)
+	}
+	for _, id := range extra {
+		if _, ok := seen[id]; !ok {
+			models = append(models, claude.Model{ID: id, Type: "model", DisplayName: id, CreatedAt: "2024-01-01T00:00:00Z"})
+		}
+	}
+	writeModelsListResponse(c, models)
 }
 
 // CodexModels returns the effective group model list using the manifest shape
