@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"sort"
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
@@ -98,7 +99,11 @@ func TestGatewayModelsChannelDefaultAndRetrieve(t *testing.T) {
 		want = append(want, m)
 	}
 	require.NotEmpty(t, blocked)
-	h := newGatewayModelsHandlerWithChannel(&gatewayModelsAccountRepoStub{}, channels)
+	// An unmapped account contributes the platform defaults in catalog order.
+	sort.Slice(want, func(i, j int) bool { return want[i].ID < want[j].ID })
+	h := newGatewayModelsHandlerWithChannel(&gatewayModelsAccountRepoStub{byGroup: map[int64][]service.Account{
+		groupID: {{ID: 1, Platform: group.Platform, Type: service.AccountTypeAPIKey}},
+	}}, channels)
 	get := func(id string) *httptest.ResponseRecorder {
 		rec := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(rec)
@@ -138,6 +143,7 @@ func TestGatewayModelsCompositeChannelRestriction(t *testing.T) {
 						"unpriced-on-ds": "ds-unpriced",
 						"pool-allowed":   "ds-pool-ok",
 						"pool-blocked":   "ds-pool-deny",
+						"ds-route-*":     "ds-route-unpriced",
 					},
 				},
 			},
@@ -147,8 +153,14 @@ func TestGatewayModelsCompositeChannelRestriction(t *testing.T) {
 					"model_mapping": map[string]any{
 						"pool-allowed": "oa-pool-unpriced",
 						"pool-blocked": "oa-pool-deny",
+						"gpt-*":        "gpt-5.4",
 					},
 				},
+			},
+			// Wildcards support the rewritten route targets without publishing extra exact IDs.
+			{
+				ID: 3, Platform: service.PlatformAnthropic, Type: service.AccountTypeAPIKey,
+				Credentials: map[string]any{"model_mapping": map[string]any{"claude-*": "claude-priced"}},
 			},
 		},
 	}}
@@ -281,7 +293,7 @@ func TestGatewayModelsCompositeChannelRestriction(t *testing.T) {
 	require.Equal(t, http.StatusOK, forceRec.Code)
 	var forceResp gatewayModelsResponseForTest
 	require.NoError(t, json.Unmarshal(forceRec.Body.Bytes(), &forceResp))
-	// repo 中 ID=2 的 OpenAI 账号仅声明了 pool-allowed / pool-blocked，均未在 openai 定价列表中。
+	// OpenAI 账号的两个精确别名都没有定价，通配符本身也不能作为公开 ID。
 	require.Empty(t, modelIDsForTest(forceResp.Data))
 }
 
@@ -339,7 +351,7 @@ func TestGatewayModelsCompositeEdgeCases(t *testing.T) {
 		require.Equal(t, []string{"ds-ok"}, modelIDsForTest(resp.Data))
 	})
 
-	t.Run("空账号 composite 默认目录与混合调度 Antigravity 按探测器平台过滤", func(t *testing.T) {
+	t.Run("composite 默认目录与混合调度 Antigravity 按探测器平台过滤", func(t *testing.T) {
 		allowedOpenAI := openai.DefaultModels[0].ID
 		channel := service.Channel{
 			ID: 1, Status: service.StatusActive, GroupIDs: []int64{groupID}, RestrictModels: true,
@@ -350,8 +362,17 @@ func TestGatewayModelsCompositeEdgeCases(t *testing.T) {
 		channels := service.NewChannelService(&poolAttemptFakeChannelRepo{
 			channels: []service.Channel{channel}, platforms: map[int64]string{groupID: service.PlatformComposite},
 		}, nil, nil, nil, nil)
-		h := newGatewayModelsHandlerWithChannel(&gatewayModelsAccountRepoStub{}, channels)
 		group := &service.Group{ID: groupID, Platform: service.PlatformComposite}
+		empty := newGatewayModelsHandlerWithChannel(&gatewayModelsAccountRepoStub{}, channels)
+		emptyRec := requestModelForTest(empty, group, "", "")
+		require.Equal(t, http.StatusOK, emptyRec.Code)
+		var emptyResp gatewayModelsResponseForTest
+		require.NoError(t, json.Unmarshal(emptyRec.Body.Bytes(), &emptyResp))
+		require.NotNil(t, emptyResp.Data)
+		require.Empty(t, emptyResp.Data)
+		h := newGatewayModelsHandlerWithChannel(&gatewayModelsAccountRepoStub{byGroup: map[int64][]service.Account{
+			groupID: {{ID: 1, Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey}},
+		}}, channels)
 
 		rec := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(rec)

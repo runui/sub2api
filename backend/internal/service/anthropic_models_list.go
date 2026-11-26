@@ -1,20 +1,11 @@
 package service
 
 import (
-	"context"
 	"slices"
 	"strings"
 )
 
-func (s *GatewayService) ExpandAnthropicLongContextModels(ctx context.Context, group *Group, models []string) []string {
-	var groupID *int64
-	if group != nil {
-		groupID = &group.ID
-	}
-	accounts, err := s.listModelCatalogAccounts(ctx, groupID)
-	if err != nil {
-		return models
-	}
+func expandAnthropicLongContextModels(group *Group, models []string, accounts []Account) []string {
 	result := cloneStringSlice(models)
 	seen := make(map[string]bool, len(models))
 	for _, model := range models {
