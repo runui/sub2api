@@ -24,7 +24,6 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
-	"github.com/Wei-Shaw/sub2api/internal/pkg/typesafe"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/xai"
 	"github.com/Wei-Shaw/sub2api/internal/securityaudit"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
@@ -1424,147 +1423,78 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 
 // Models lists visible models, or retrieves the exact list entry for a model path parameter.
 // GET /v1/models and /v1/models/:model (also exposed through root aliases)
-// Returns models based on account configurations (model_mapping whitelist)
-// Falls back to default models if no whitelist is configured
+// Group discovery uses the configured catalog; client-specific manifests are separate.
 func (h *GatewayHandler) Models(c *gin.Context) {
 	apiKey, _ := middleware2.GetAPIKeyFromContext(c)
-
 	var group *service.Group
-	var groupID *int64
-	var platform string
-
-	if apiKey != nil && apiKey.Group != nil {
+	if apiKey != nil {
 		group = apiKey.Group
-		groupID = &group.ID
-		platform = group.Platform
+	}
+	forced, _ := middleware2.GetForcePlatformFromContext(c)
+	if group == nil {
+		// Ungrouped keys are normally blocked by middleware. Keep their legacy
+		// discovery behavior where the operator explicitly enables them.
+		models := h.gatewayService.GetAvailableModels(c.Request.Context(), nil, forced)
+		if len(models) == 0 && (forced != service.PlatformOpenAI || models == nil) {
+			models = defaultModelIDsForPlatform(forced)
+		}
+		writeGroupModelsList(c, forced, models)
+		return
+	}
+	platform := group.Platform
+	if strings.TrimSpace(forced) != "" {
+		platform = forced
+	}
+	if platform == service.PlatformOpenAI && group.Platform == platform && group.CodexModelsManifestConfig.Enabled {
+		h.pinnedOpenAIModels(c, group)
+		return
 	}
 	ctx := c.Request.Context()
-	if forcedPlatform, ok := middleware2.GetForcePlatformFromContext(c); ok && strings.TrimSpace(forcedPlatform) != "" {
-		platform = strings.TrimSpace(forcedPlatform)
-		ctx = context.WithValue(ctx, ctxkey.ForcePlatform, platform)
+	if strings.TrimSpace(forced) != "" {
+		ctx = context.WithValue(ctx, ctxkey.ForcePlatform, strings.TrimSpace(forced))
 	}
-
-	if platform == service.PlatformOpenAI && apiKey != nil && apiKey.Group != nil &&
-		apiKey.Group.Platform == service.PlatformOpenAI && apiKey.Group.CodexModelsManifestConfig.Enabled {
-		h.pinnedOpenAIModels(c, apiKey.Group)
-		return
-	}
-
-	filter := h.gatewayService.ChannelModelFilter(ctx, groupID)
-	var videoModels []string
-	if group != nil && platform == group.Platform {
-		// A video catalog lookup failure must not break existing model discovery.
-		videoModels, _ = h.gatewayService.ListVideoModels(c.Request.Context(), group)
-	}
-	withVideo := func(ids []string) []string {
-		if len(videoModels) == 0 {
-			return ids
-		}
-		return mergeModelIDs(ids, videoModels)
-	}
-
-	if platform == service.PlatformComposite {
-		models := h.compositeAvailableModels(c.Request.Context(), groupID, "", true)
-		if len(models) == 0 {
-			models = defaultModelIDsForPlatform(platform)
-		}
-		models = withVideo(models)
-		if group.ModelAllowlistEnabled() {
-			models = group.ModelAllowlist.FilterForListing(models)
-		}
-		writeModelsList(c, platform, filter.FilterIDs(models))
-		return
-	}
-
-	// Get available models from account configurations for the selected group platform.
-	availableModels := h.gatewayService.GetAvailableModels(c.Request.Context(), groupID, platform)
-	if platform == service.PlatformAnthropic {
-		source := availableModels
-		if group != nil && group.ModelAllowlistEnabled() {
-			source = modelListingSource(platform, availableModels, defaultModelIDsForPlatform(platform))
-		} else if len(source) == 0 {
-			source = defaultModelIDsForPlatform(platform)
-		}
-		expanded := h.gatewayService.ExpandAnthropicLongContextModels(c.Request.Context(), group, source)
-		if len(availableModels) > 0 || len(expanded) > len(source) || (group != nil && group.ModelAllowlistEnabled()) {
-			availableModels = expanded
-		}
-	}
-	if group.ModelAllowlistEnabled() {
-		source := modelListingSource(platform, availableModels, defaultModelIDsForPlatform(platform))
-		writeAllowlistedModelsList(c, platform, filter.FilterIDs(group.ModelAllowlist.FilterForListing(withVideo(source))))
-		return
-	}
-
-	if len(availableModels) > 0 || (platform == service.PlatformOpenAI && availableModels != nil) {
-		writeModelsList(c, platform, filter.FilterIDs(withVideo(availableModels)))
-		return
-	}
-
-	// Fallback to default models
-	if platform == service.PlatformOpenAI {
-		if len(videoModels) > 0 {
-			writeOpenAIModelsList(c, filter.FilterIDs(withVideo(openai.DefaultModelIDs())))
+	models, err := h.gatewayService.GroupModelIDs(c.Request.Context(), group, platform)
+	if err != nil {
+		if c.Request.Context().Err() != nil {
 			return
 		}
-		writeModelsListResponse(c, filterDefaultModels(openai.DefaultModels, filter, func(m openai.Model) string { return m.ID }))
-		return
-	}
-
-	if platform == service.PlatformGemini {
-		defaults := filterDefaultModels(geminicli.DefaultModels, filter, func(m geminicli.Model) string { return m.ID })
-		writeModelsListWithExtraIDs(c, defaults, filter.FilterIDs(videoModels), func(model geminicli.Model) string { return model.ID })
-		return
-	}
-	if platform == service.PlatformGrok {
-		writeGrokModelsList(c, filter.FilterIDs(withVideo(xai.DefaultModelIDs())))
-		return
-	}
-	if platform == service.PlatformTypeSafe {
-		writeModelsList(c, platform, filter.FilterIDs(withVideo([]string{typesafe.JevLatestModel})))
-		return
-	}
-
-	// ollama_cloud 账号侧清单缺失时回落实测默认目录（DefaultOllamaCloudModelIDs），
-	// 不得回落 Claude 默认模型。
-	if platform == service.PlatformOllamaCloud {
-		writeModelsList(c, platform, filter.FilterIDs(withVideo(service.DefaultOllamaCloudModelIDs())))
-		return
-	}
-
-	defaults := filterDefaultModels(claude.DefaultModels, filter, func(m claude.Model) string { return m.ID })
-	writeModelsListWithExtraIDs(c, defaults, filter.FilterIDs(videoModels), func(model claude.Model) string { return model.ID })
-}
-
-// Keep platform metadata intact and leave the shared default catalog untouched.
-func filterDefaultModels[T any](models []T, filter service.ChannelModelFilter, id func(T) string) []T {
-	if filter == nil {
-		return models
-	}
-	out := make([]T, 0, len(models))
-	for _, model := range models {
-		if filter(id(model)) {
-			out = append(out, model)
+		if platform == service.PlatformOpenAI || platform == service.PlatformGrok {
+			writeOpenAIModelsError(c, http.StatusInternalServerError, "api_error", "Failed to load group models")
+		} else {
+			h.errorResponse(c, http.StatusInternalServerError, "api_error", "Failed to load group models")
 		}
-	}
-	return out
-}
-
-func writeModelsListWithExtraIDs[T any](c *gin.Context, defaults []T, extra []string, modelID func(T) string) {
-	if len(extra) == 0 {
-		writeModelsListResponse(c, defaults)
 		return
 	}
-	seen := make(map[string]struct{}, len(defaults))
-	models := make([]any, 0, len(defaults)+len(extra))
-	for _, model := range defaults {
-		seen[modelID(model)] = struct{}{}
+	models = h.gatewayService.ChannelModelFilter(ctx, &group.ID).FilterIDs(models)
+	writeGroupModelsList(c, platform, models)
+}
+
+func writeGroupModelsList(c *gin.Context, platform string, ids []string) {
+	// Keep the curated metadata on known IDs; aliases still use the same
+	// generic shape as before. The common serializer also handles detail.
+	var known map[string]claude.Model
+	switch platform {
+	case service.PlatformAnthropic, "":
+		known = make(map[string]claude.Model, len(claude.DefaultModels))
+		for _, model := range claude.DefaultModels {
+			known[model.ID] = model
+		}
+	case service.PlatformGemini:
+		known = make(map[string]claude.Model, len(geminicli.DefaultModels))
+		for _, model := range geminicli.DefaultModels {
+			known[model.ID] = claude.Model(model)
+		}
+	default:
+		writeModelsList(c, platform, ids)
+		return
+	}
+	models := make([]claude.Model, 0, len(ids))
+	for _, id := range ids {
+		model, ok := known[id]
+		if !ok {
+			model = claude.Model{ID: id, Type: "model", DisplayName: id, CreatedAt: "2024-01-01T00:00:00Z"}
+		}
 		models = append(models, model)
-	}
-	for _, id := range extra {
-		if _, ok := seen[id]; !ok {
-			models = append(models, claude.Model{ID: id, Type: "model", DisplayName: id, CreatedAt: "2024-01-01T00:00:00Z"})
-		}
 	}
 	writeModelsListResponse(c, models)
 }
@@ -1713,14 +1643,6 @@ func writeModelsList(c *gin.Context, platform string, modelIDs []string) {
 		})
 	}
 	writeModelsListResponse(c, models)
-}
-
-func writeAllowlistedModelsList(c *gin.Context, platform string, modelIDs []string) {
-	if platform == service.PlatformOpenAI {
-		writeOpenAIModelsList(c, modelIDs)
-		return
-	}
-	writeModelsList(c, platform, modelIDs)
 }
 
 type grokReasoningEffortOption struct {
