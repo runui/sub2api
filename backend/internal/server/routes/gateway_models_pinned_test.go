@@ -43,7 +43,7 @@ type pinnedModelsRoutesUpstream struct {
 }
 
 func (u *pinnedModelsRoutesUpstream) Do(req *http.Request, _ string, _ int64, _ int) (*http.Response, error) {
-	body := `{"data":[{"id":"ordinary-upstream-model"}]}`
+	body := `{"data":[{"id":"ordinary-upstream-model","modalities":{"input":["text"],"output":["text"]}}]}`
 	if req.URL.Query().Has("client_version") {
 		u.codexCalls.Add(1)
 		body = `{"models":[{"slug":"gpt-5.5"}]}`
@@ -90,6 +90,7 @@ func TestGatewayRoutesPinnedModelsDispatchesOrdinaryAndCodexRequests(t *testing.
 		require.Equal(t, "list", response.Object)
 		require.Len(t, response.Data, 1)
 		require.Equal(t, "ordinary-upstream-model", response.Data[0].ID)
+		require.Contains(t, w.Body.String(), `"capabilities":{"operations":["text.generate"]`)
 	}
 	for _, path := range []string{"/v1/models?format=codex", "/models?format=codex", "/v1/models?format=codex&client_version=", "/v1/models?client_version=" + service.CodexCanonicalClientVersion(), "/models?client_version=" + service.CodexCanonicalClientVersion(), "/backend-api/codex/models"} {
 		w := httptest.NewRecorder()
@@ -97,6 +98,7 @@ func TestGatewayRoutesPinnedModelsDispatchesOrdinaryAndCodexRequests(t *testing.
 		require.Equal(t, http.StatusOK, w.Code, "%s: %s", path, w.Body.String())
 		require.Contains(t, w.Body.String(), `"slug":"gpt-5.5"`)
 		require.NotContains(t, w.Body.String(), `"data"`)
+		require.NotContains(t, w.Body.String(), `"capabilities"`)
 	}
 	require.EqualValues(t, 1, upstream.ordinaryCalls.Load())
 	require.EqualValues(t, 1, upstream.codexCalls.Load())
