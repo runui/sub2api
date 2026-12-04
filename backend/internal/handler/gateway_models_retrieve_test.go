@@ -54,11 +54,16 @@ func TestRetrieveModelMatchesVisibleCatalogue(t *testing.T) {
 				require.NoError(t, json.Unmarshal(list.Body.Bytes(), &catalog))
 				require.NotEmpty(t, catalog.Data)
 				var model struct {
-					ID string `json:"id"`
+					ID           string                     `json:"id"`
+					Capabilities *service.ModelCapabilities `json:"capabilities"`
 				}
 				require.NoError(t, json.Unmarshal(catalog.Data[0], &model))
 				if mapped {
 					require.Equal(t, "custom-model", model.ID)
+					require.Nil(t, model.Capabilities)
+				} else {
+					require.NotNil(t, model.Capabilities)
+					require.Contains(t, model.Capabilities.Operations, "text.generate")
 				}
 				retrieved := requestModelForTest(h, group, model.ID, "")
 				require.Equal(t, http.StatusOK, retrieved.Code, retrieved.Body.String())
@@ -138,6 +143,7 @@ func TestRetrievePinnedModelMediaProjectionUpdatesCollectionETag(t *testing.T) {
 	video := requestModelForTest(h, group, "motion", etag)
 	require.Equal(t, http.StatusOK, video.Code, video.Body.String())
 	require.Empty(t, video.Header().Get("ETag"))
+	require.Contains(t, video.Body.String(), `"capabilities":{"operations":["video.generate"],"input_modalities":["text"],"output_modalities":["video"]}`)
 
 	group.AllowVideoGeneration = false
 	group.AllowImageGeneration = false
@@ -147,4 +153,33 @@ func TestRetrievePinnedModelMediaProjectionUpdatesCollectionETag(t *testing.T) {
 	require.Equal(t, []string{"text-model"}, ordinaryPinnedModelIDs(t, changed))
 	require.Equal(t, http.StatusNotFound, requestModelForTest(h, group, "motion", "").Code)
 	require.Equal(t, http.StatusNotFound, requestModelForTest(h, group, "gpt-image-1", "").Code)
+}
+
+func TestPinnedModelCapabilityOnlyChangeUpdatesCollectionETag(t *testing.T) {
+	group := &service.Group{ID: 74, Platform: service.PlatformOpenAI, AllowVideoGeneration: true,
+		CodexModelsManifestConfig: service.GroupCodexModelsManifestConfig{Enabled: true, AccountIDs: []int64{2}}}
+	upstream := &codexModelsPinnedHTTPUpstream{bodies: map[int64]string{
+		2: `{"data":[{"id":"gpt-5.5","owned_by":"upstream"}]}`,
+	}}
+	codex := newPinnedCodexTestHandler([]service.Account{newPinnedCodexAccount(2, service.StatusActive, true, false)}, upstream, 3)
+	h := newGatewayModelsHandlerForTest(&gatewayModelsAccountRepoStub{byGroup: map[int64][]service.Account{
+		group.ID: {{Platform: service.PlatformFal, Type: service.AccountTypeAPIKey, Credentials: map[string]any{
+			"api_key": "test", "model_mapping": map[string]any{"gpt-5.5": "fal-ai/veo3.1"},
+		}}},
+	}})
+	h.openAIGatewayService = codex.gatewayService
+	first := requestModelForTest(h, group, "", "")
+	require.Equal(t, http.StatusOK, first.Code, first.Body.String())
+	etag := first.Header().Get("ETag")
+	require.NotEmpty(t, etag)
+	require.Equal(t, http.StatusNotModified, requestModelForTest(h, group, "", etag).Code)
+	require.Contains(t, first.Body.String(), `"operations":["text.generate","video.generate"]`)
+
+	group.AllowVideoGeneration = false
+	second := requestModelForTest(h, group, "", etag)
+	require.Equal(t, http.StatusOK, second.Code, second.Body.String())
+	require.NotEqual(t, etag, second.Header().Get("ETag"))
+	require.Equal(t, ordinaryPinnedModelIDs(t, first), ordinaryPinnedModelIDs(t, second))
+	require.Contains(t, second.Body.String(), `"operations":["text.generate"]`)
+	require.Contains(t, second.Body.String(), `"owned_by":"upstream"`)
 }

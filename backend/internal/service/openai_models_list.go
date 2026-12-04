@@ -304,7 +304,7 @@ func ApplyPinnedCodexModelsMapping(response *OpenAIModelsResponse, account *Acco
 
 // FetchPinnedOpenAIModelsList includes explicitly enabled scheduler fallback.
 // An authoritative empty catalog is success, including after group filtering.
-func (s *OpenAIGatewayService) FetchPinnedOpenAIModelsList(ctx context.Context, group *Group, maxAccountSwitches int, ifNoneMatch string, videoIDs ...string) (*OpenAIModelsResponse, *Account, error) {
+func (s *OpenAIGatewayService) FetchPinnedOpenAIModelsList(ctx context.Context, group *Group, maxAccountSwitches int, ifNoneMatch string, videos ...ModelCatalogEntry) (*OpenAIModelsResponse, *Account, error) {
 	fetch := func(ctx context.Context, account *Account) (*OpenAIModelsResponse, error) {
 		response, err := s.FetchOpenAIModelsList(ctx, account)
 		if err != nil {
@@ -320,64 +320,133 @@ func (s *OpenAIGatewayService) FetchPinnedOpenAIModelsList(ctx context.Context, 
 	if err != nil {
 		return nil, nil, err
 	}
-	models := make([]json.RawMessage, 0)
 	modelIDs := make([]string, 0)
-	byID := make(map[string]json.RawMessage)
+	byID := make(map[string]map[string]json.RawMessage)
+	capabilities := make(map[string]catalogCapabilities)
+	videoIDs := make(map[string]struct{}, len(videos))
+	for _, video := range videos {
+		videoIDs[video.ID] = struct{}{}
+		if video.Capabilities != nil {
+			capabilities[video.ID] = catalogCapabilities{video: catalogVideoCapability{
+				supported: true, inputs: catalogModalitySet(video.Capabilities.InputModalities),
+			}}
+		}
+	}
+	resolver := newCatalogCapabilityResolver(ctx, s.channelService)
+	// All projection is request-local. The shared cache holds upstream data and
+	// a second group may use the same account with different generation gates.
 	for _, result := range results {
 		_, entries, err := modelCatalogEntries(result.response.Body, "data")
 		if err != nil {
 			return nil, nil, err
 		}
 		for _, raw := range entries {
-			var model struct {
-				ID string `json:"id"`
-			}
-			if err := json.Unmarshal(raw, &model); err != nil {
+			var entry map[string]json.RawMessage
+			if err := json.Unmarshal(raw, &entry); err != nil {
 				return nil, nil, err
 			}
-			if catalogAccountOperations(group, result.account, model.ID, model.ID) == 0 && !slices.Contains(videoIDs, model.ID) {
+			var id string
+			if err := json.Unmarshal(entry["id"], &id); err != nil {
+				return nil, nil, err
+			}
+			ops := catalogAccountOperations(group, result.account, id, id)
+			merged := capabilities[id]
+			if _, video := videoIDs[id]; ops == 0 && !video {
 				continue
 			}
-			if _, exists := byID[model.ID]; !exists {
-				byID[model.ID] = raw
-				modelIDs = append(modelIDs, model.ID)
-				models = append(models, raw)
+			if _, exists := byID[id]; !exists {
+				byID[id] = entry
+				modelIDs = append(modelIDs, id)
 			}
+			// Alias projection preserves fields from the listed model. The
+			// resolver uses them only for an exact match on the wire target.
+			sourceID := id
+			if !result.account.IsOpenAIPassthroughEnabled() {
+				sourceID = strings.TrimSpace(result.account.GetMappedModel(id))
+			}
+			var fields struct {
+				Input      []string            `json:"input_modalities"`
+				Output     []string            `json:"output_modalities"`
+				Modalities modelsDevModalities `json:"modalities"`
+			}
+			var observed catalogModelModalities
+			if json.Unmarshal(raw, &fields) == nil {
+				observed = catalogModelModalities{
+					sourceID: sourceID,
+					inputs:   catalogModalitySet(fields.Input) | catalogModalitySet(fields.Modalities.Input),
+					outputs:  catalogModalitySet(fields.Output) | catalogModalitySet(fields.Modalities.Output),
+				}
+			}
+			merged.merge(resolver.accountCapabilities(group, result.account, id, "", ops, observed))
+			capabilities[id] = merged
 		}
+	}
+	// Local image and video models fill gaps in the upstream catalog. Preserve
+	// the first upstream entry's metadata even when several routes share an ID.
+	addLocalModel := func(model openai.Model) error {
+		if _, exists := byID[model.ID]; exists {
+			return nil
+		}
+		raw, err := json.Marshal(model)
+		if err != nil {
+			return err
+		}
+		var entry map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &entry); err != nil {
+			return err
+		}
+		byID[model.ID] = entry
+		modelIDs = append(modelIDs, model.ID)
+		return nil
 	}
 	if GroupAllowsImageGeneration(group) {
-		seen := make(map[string]struct{}, len(byID))
-		for id := range byID {
-			seen[id] = struct{}{}
-		}
 		for _, result := range results {
-			for _, model := range openAIOAuthSupplementImageModels(result.account, seen) {
-				raw, marshalErr := json.Marshal(model)
-				if marshalErr != nil {
-					return nil, nil, marshalErr
+			// Deduplicate the listing, but collect capabilities from each account.
+			for _, model := range openAIOAuthSupplementImageModels(result.account, nil) {
+				id := model.ID
+				ops := catalogAccountOperations(group, result.account, id, id)
+				if ops == 0 {
+					continue
 				}
-				byID[model.ID] = raw
-				modelIDs = append(modelIDs, model.ID)
-				models = append(models, raw)
+				if err := addLocalModel(model); err != nil {
+					return nil, nil, err
+				}
+				merged := capabilities[id]
+				merged.merge(resolver.accountCapabilities(group, result.account, id, "", ops, catalogModelModalities{}))
+				capabilities[id] = merged
 			}
 		}
 	}
-	// Video routes are local to the gateway and need not appear on the fixed
-	// OpenAI accounts. Keep observed metadata when a video ID already exists.
-	for _, id := range videoIDs {
-		if _, exists := byID[id]; exists {
-			continue
-		}
-		raw, err := json.Marshal(openai.Model{ID: id, Object: "model", Type: "model", DisplayName: id, OwnedBy: "openai", Created: 1704067200})
-		if err != nil {
+	for _, video := range videos {
+		model := openai.Model{ID: video.ID, Object: "model", Type: "model", DisplayName: video.ID, OwnedBy: "openai", Created: 1704067200}
+		if err := addLocalModel(model); err != nil {
 			return nil, nil, err
 		}
-		byID[id] = raw
-		modelIDs = append(modelIDs, id)
-		models = append(models, raw)
 	}
 	if group.ModelAllowlistEnabled() {
 		modelIDs = projectCatalogAllowlist(modelIDs, group.ModelAllowlist)
+	}
+	models := make([]json.RawMessage, 0, len(modelIDs))
+	for _, id := range modelIDs {
+		entry, exists := byID[id]
+		if !exists {
+			continue
+		}
+		// This field is owned by the gateway even if upstream used the same name.
+		delete(entry, "capabilities")
+		if public := capabilities[id].public(); public != nil {
+			encoded, err := json.Marshal(public)
+			if err != nil {
+				return nil, nil, err
+			}
+			entry["capabilities"] = encoded
+		}
+		encoded, err := json.Marshal(entry)
+		if err != nil {
+			return nil, nil, err
+		}
+		byID[id] = entry
+		models = append(models, encoded)
 	}
 	if filter := s.channelService.modelListingFilter(ctx, group.ID); filter != nil || group.ModelAllowlistEnabled() {
 		models = selectModelCatalogEntries(byID, filter.FilterIDs(modelIDs))
@@ -390,7 +459,7 @@ func (s *OpenAIGatewayService) FetchPinnedOpenAIModelsList(ctx context.Context, 
 		return nil, nil, err
 	}
 	// Validators describe the client-visible representation, not the cached
-	// upstream body: video routes and group policy may change independently.
+	// upstream body: routes, account evidence and group policy may change independently.
 	response := &OpenAIModelsResponse{Body: body, ETag: codexModelsManifestBodyETag(body)}
 	return openAIModelsResponseForClient(response, ifNoneMatch), results[0].account, nil
 }

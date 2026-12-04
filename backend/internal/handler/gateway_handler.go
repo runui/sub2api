@@ -1431,6 +1431,7 @@ func (h *GatewayHandler) Models(c *gin.Context) {
 		group = apiKey.Group
 	}
 	forced, _ := middleware2.GetForcePlatformFromContext(c)
+	forced = strings.TrimSpace(forced)
 	if group == nil {
 		// Ungrouped keys are normally blocked by middleware. Keep their legacy
 		// discovery behavior where the operator explicitly enables them.
@@ -1438,22 +1439,24 @@ func (h *GatewayHandler) Models(c *gin.Context) {
 		if len(models) == 0 && (forced != service.PlatformOpenAI || models == nil) {
 			models = defaultModelIDsForPlatform(forced)
 		}
-		writeGroupModelsList(c, forced, models)
+		entries := make([]service.ModelCatalogEntry, 0, len(models))
+		for _, id := range models {
+			entries = append(entries, service.ModelCatalogEntry{ID: id})
+		}
+		writeGroupModelsList(c, forced, entries)
 		return
 	}
 	platform := group.Platform
-	if strings.TrimSpace(forced) != "" {
+	ctx := c.Request.Context()
+	if forced != "" {
 		platform = forced
+		ctx = context.WithValue(ctx, ctxkey.ForcePlatform, forced)
 	}
 	if platform == service.PlatformOpenAI && group.Platform == platform && group.CodexModelsManifestConfig.Enabled {
 		h.pinnedOpenAIModels(c, group)
 		return
 	}
-	ctx := c.Request.Context()
-	if strings.TrimSpace(forced) != "" {
-		ctx = context.WithValue(ctx, ctxkey.ForcePlatform, strings.TrimSpace(forced))
-	}
-	models, err := h.gatewayService.GroupModelIDs(c.Request.Context(), group, platform)
+	models, err := h.gatewayService.GroupModels(ctx, group, platform)
 	if err != nil {
 		if c.Request.Context().Err() != nil {
 			return
@@ -1465,11 +1468,20 @@ func (h *GatewayHandler) Models(c *gin.Context) {
 		}
 		return
 	}
-	models = h.gatewayService.ChannelModelFilter(ctx, &group.ID).FilterIDs(models)
+	filter := h.gatewayService.ChannelModelFilter(ctx, &group.ID)
+	if filter != nil {
+		filtered := make([]service.ModelCatalogEntry, 0, len(models))
+		for _, entry := range models {
+			if filter(entry.ID) {
+				filtered = append(filtered, entry)
+			}
+		}
+		models = filtered
+	}
 	writeGroupModelsList(c, platform, models)
 }
 
-func writeGroupModelsList(c *gin.Context, platform string, ids []string) {
+func writeGroupModelsList(c *gin.Context, platform string, entries []service.ModelCatalogEntry) {
 	// Keep the curated metadata on known IDs; aliases still use the same
 	// generic shape as before. The common serializer also handles detail.
 	var known map[string]claude.Model
@@ -1485,16 +1497,27 @@ func writeGroupModelsList(c *gin.Context, platform string, ids []string) {
 			known[model.ID] = claude.Model(model)
 		}
 	default:
-		writeModelsList(c, platform, ids)
-		return
+		if platform == service.PlatformOpenAI {
+			writeOpenAIModelsList(c, entries)
+			return
+		}
+		if platform == service.PlatformGrok {
+			writeGrokModelsList(c, entries)
+			return
+		}
 	}
-	models := make([]claude.Model, 0, len(ids))
-	for _, id := range ids {
+	type item struct {
+		claude.Model
+		Capabilities *service.ModelCapabilities `json:"capabilities,omitempty"`
+	}
+	models := make([]item, 0, len(entries))
+	for _, entry := range entries {
+		id := entry.ID
 		model, ok := known[id]
 		if !ok {
 			model = claude.Model{ID: id, Type: "model", DisplayName: id, CreatedAt: "2024-01-01T00:00:00Z"}
 		}
-		models = append(models, model)
+		models = append(models, item{Model: model, Capabilities: entry.Capabilities})
 	}
 	writeModelsListResponse(c, models)
 }
@@ -1624,27 +1647,6 @@ func (h *GatewayHandler) compositeAvailableModels(ctx context.Context, groupID *
 	return models
 }
 
-func writeModelsList(c *gin.Context, platform string, modelIDs []string) {
-	if platform == service.PlatformOpenAI {
-		writeOpenAIModelsList(c, modelIDs)
-		return
-	}
-	if platform == service.PlatformGrok {
-		writeGrokModelsList(c, modelIDs)
-		return
-	}
-	models := make([]claude.Model, 0, len(modelIDs))
-	for _, modelID := range modelIDs {
-		models = append(models, claude.Model{
-			ID:          modelID,
-			Type:        "model",
-			DisplayName: modelID,
-			CreatedAt:   "2024-01-01T00:00:00Z",
-		})
-	}
-	writeModelsListResponse(c, models)
-}
-
 type grokReasoningEffortOption struct {
 	Value   string `json:"value"`
 	Label   string `json:"label"`
@@ -1653,20 +1655,22 @@ type grokReasoningEffortOption struct {
 
 type grokModelListItem struct {
 	xai.Model
+	Capabilities            *service.ModelCapabilities  `json:"capabilities,omitempty"`
 	SupportsReasoningEffort bool                        `json:"supportsReasoningEffort,omitempty"`
 	ReasoningEffort         string                      `json:"reasoningEffort,omitempty"`
 	ReasoningEfforts        []grokReasoningEffortOption `json:"reasoningEfforts,omitempty"`
 }
 
-func writeGrokModelsList(c *gin.Context, modelIDs []string) {
+func writeGrokModelsList(c *gin.Context, entries []service.ModelCatalogEntry) {
 	defaults := xai.DefaultModels()
 	defaultsByID := make(map[string]xai.Model, len(defaults))
 	for _, model := range defaults {
 		defaultsByID[model.ID] = model
 	}
 
-	models := make([]grokModelListItem, 0, len(modelIDs))
-	for _, modelID := range modelIDs {
+	models := make([]grokModelListItem, 0, len(entries))
+	for _, entry := range entries {
+		modelID := entry.ID
 		model, ok := defaultsByID[modelID]
 		if !ok {
 			model = xai.Model{
@@ -1676,7 +1680,7 @@ func writeGrokModelsList(c *gin.Context, modelIDs []string) {
 				DisplayName: modelID,
 			}
 		}
-		item := grokModelListItem{Model: model}
+		item := grokModelListItem{Model: model, Capabilities: entry.Capabilities}
 		if grokModelSupportsConfigurableReasoning(modelID) {
 			item.SupportsReasoningEffort = true
 			item.ReasoningEffort = "high"
@@ -1705,26 +1709,27 @@ func grokModelSupportsConfigurableReasoning(modelID string) bool {
 	}
 }
 
-func writeOpenAIModelsList(c *gin.Context, modelIDs []string) {
+func writeOpenAIModelsList(c *gin.Context, entries []service.ModelCatalogEntry) {
 	defaultsByID := make(map[string]openai.Model, len(openai.DefaultModels))
 	for _, model := range openai.DefaultModels {
 		defaultsByID[model.ID] = model
 	}
 
-	models := make([]openai.Model, 0, len(modelIDs))
-	for _, modelID := range modelIDs {
-		if model, ok := defaultsByID[modelID]; ok {
-			models = append(models, model)
-			continue
+	type item struct {
+		openai.Model
+		Capabilities *service.ModelCapabilities `json:"capabilities,omitempty"`
+	}
+	models := make([]item, 0, len(entries))
+	for _, entry := range entries {
+		modelID := entry.ID
+		model, ok := defaultsByID[modelID]
+		if !ok {
+			model = openai.Model{
+				ID: modelID, Object: "model", Created: 1704067200,
+				OwnedBy: "openai", Type: "model", DisplayName: modelID,
+			}
 		}
-		models = append(models, openai.Model{
-			ID:          modelID,
-			Object:      "model",
-			Created:     1704067200,
-			OwnedBy:     "openai",
-			Type:        "model",
-			DisplayName: modelID,
-		})
+		models = append(models, item{Model: model, Capabilities: entry.Capabilities})
 	}
 	writeModelsListResponse(c, models)
 }

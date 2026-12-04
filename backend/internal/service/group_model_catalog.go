@@ -23,31 +23,45 @@ const (
 )
 
 type groupModelCatalog struct {
-	ids []string
-	ops map[string]catalogOperation
+	ids          []string
+	ops          map[string]catalogOperation
+	capabilities map[string]catalogCapabilities
+	selected     []ModelCatalogEntry
 }
 
 // GroupModelIDs projects the configuration catalog for model discovery, not
 // scheduling. An empty catalog is authoritative, not a request for defaults.
 func (s *GatewayService) GroupModelIDs(ctx context.Context, group *Group, platform string) ([]string, error) {
-	catalog, err := s.loadGroupModelCatalog(ctx, group, platform)
+	catalog, err := s.loadGroupModelCatalog(ctx, group, platform, nil)
 	if err != nil {
 		return nil, err
 	}
 	return projectCatalogAllowlist(catalog.ids, group.ModelAllowlist), nil
 }
 
-// GroupVideoModelIDs supplies local video names to the fixed-account OpenAI
-// catalog without mixing any locally inferred text names into live discovery.
-func (s *GatewayService) GroupVideoModelIDs(ctx context.Context, group *Group) ([]string, error) {
+// GroupModels describes the same ordered public IDs as GroupModelIDs.
+func (s *GatewayService) GroupModels(ctx context.Context, group *Group, platform string) ([]ModelCatalogEntry, error) {
+	catalog, err := s.loadGroupModelCatalog(ctx, group, platform, newCatalogCapabilityResolver(ctx, s.channelService))
+	return catalog.selected, err
+}
+
+// GroupVideoModels supplies local video capabilities to fixed-account discovery.
+// Other operations must come from accounts whose upstream list returned the ID.
+func (s *GatewayService) GroupVideoModels(ctx context.Context, group *Group) ([]ModelCatalogEntry, error) {
 	if !group.AllowVideoGeneration && !GroupAllowsImageGeneration(group) {
 		return nil, nil
 	}
-	catalog, err := s.loadGroupModelCatalog(ctx, group, group.Platform)
+	catalog, err := s.loadGroupModelCatalog(ctx, group, group.Platform, nil)
 	if err != nil {
 		return nil, err
 	}
-	return catalog.videoIDs(), nil
+	ids := catalog.videoIDs()
+	models := make([]ModelCatalogEntry, 0, len(ids))
+	for _, id := range ids {
+		video := catalogCapabilities{video: catalog.capabilities[id].video}
+		models = append(models, ModelCatalogEntry{ID: id, Capabilities: video.public()})
+	}
+	return models, nil
 }
 
 func (c groupModelCatalog) videoIDs() []string {
@@ -60,12 +74,12 @@ func (c groupModelCatalog) videoIDs() []string {
 	return ids
 }
 
-func (s *GatewayService) loadGroupModelCatalog(ctx context.Context, group *Group, platform string) (groupModelCatalog, error) {
+func (s *GatewayService) loadGroupModelCatalog(ctx context.Context, group *Group, platform string, capabilities *catalogCapabilityResolver) (groupModelCatalog, error) {
 	var routes CompositeModelRouteRepository
 	if s.compositeResolver != nil {
 		routes = s.compositeResolver.repo
 	}
-	return loadGroupModelCatalog(ctx, s.accountRepo, routes, group, platform)
+	return loadGroupModelCatalog(ctx, s.accountRepo, routes, group, platform, capabilities)
 }
 
 type catalogAccountReader interface {
@@ -76,7 +90,7 @@ type catalogRouteReader interface {
 	ListByGroup(context.Context, int64, bool) ([]CompositeModelRoute, error)
 }
 
-func loadGroupModelCatalog(ctx context.Context, accounts catalogAccountReader, routes catalogRouteReader, group *Group, platform string) (groupModelCatalog, error) {
+func loadGroupModelCatalog(ctx context.Context, accounts catalogAccountReader, routes catalogRouteReader, group *Group, platform string, capabilities *catalogCapabilityResolver) (groupModelCatalog, error) {
 	var snapshot []Account
 	if accounts != nil {
 		platforms := []string{platform}
@@ -108,16 +122,16 @@ func loadGroupModelCatalog(ctx context.Context, accounts catalogAccountReader, r
 			// the base catalog, but don't guess which video route would win.
 			withoutVideo := *group
 			withoutVideo.AllowVideoGeneration = false
-			return buildGroupModelCatalog(&withoutVideo, platform, snapshot, nil), nil
+			return buildGroupModelCatalog(&withoutVideo, platform, snapshot, nil, capabilities), nil
 		}
 	}
-	return buildGroupModelCatalog(group, platform, snapshot, routeSnapshot), nil
+	return buildGroupModelCatalog(group, platform, snapshot, routeSnapshot, capabilities), nil
 }
 
 // buildGroupModelCatalog separates enumeration from validation. A route or a
 // saved exact selection can supply a name, but only a matching account can
 // supply capability. The group's model allowlist is applied separately.
-func buildGroupModelCatalog(group *Group, platform string, accounts []Account, routes []CompositeModelRoute) groupModelCatalog {
+func buildGroupModelCatalog(group *Group, platform string, accounts []Account, routes []CompositeModelRoute, resolver *catalogCapabilityResolver) groupModelCatalog {
 	eligible := catalogEligibleAccounts(group, accounts)
 	// Fal participates in video ownership only. It must not claim the text
 	// alias of an account that shares the same public ID.
@@ -201,20 +215,44 @@ func buildGroupModelCatalog(group *Group, platform string, accounts []Account, r
 		}
 	}
 
-	out := groupModelCatalog{ids: make([]string, 0, len(candidates)), ops: make(map[string]catalogOperation, len(candidates))}
+	out := groupModelCatalog{
+		ids: make([]string, 0, len(candidates)), ops: make(map[string]catalogOperation, len(candidates)),
+		capabilities: make(map[string]catalogCapabilities, len(candidates)),
+	}
 	for _, id := range slices.Sorted(maps.Keys(candidates)) {
-		ops := catalogModelOperations(group, platform, nonVideoOwners, accounts, eligible, enabledRoutes, defaultIDs, id)
+		ops, capabilities := catalogModelOperations(group, platform, nonVideoOwners, accounts, eligible, enabledRoutes, defaultIDs, id, resolver)
 		if ops != 0 {
 			out.ids = append(out.ids, id)
 			out.ops[id] = ops
+			out.capabilities[id] = capabilities
 		}
 	}
 	if platform == PlatformAnthropic {
-		expanded := expandAnthropicLongContextModels(group, out.ids, eligible)
+		expanded := expandAnthropicLongContextModels(group, out.ids, eligible, func(id, base string, account *Account) {
+			if resolver == nil {
+				return
+			}
+			capabilities := out.capabilities[id]
+			capabilities.merge(resolver.accountCapabilities(group, account, base, "", catalogInference, catalogModelModalities{}))
+			out.capabilities[id] = capabilities
+		})
 		for _, id := range expanded[len(out.ids):] {
 			out.ops[id] = catalogInference
 		}
 		out.ids = expanded
+	}
+	if resolver != nil {
+		selected := projectCatalogAllowlist(out.ids, group.ModelAllowlist)
+		out.selected = make([]ModelCatalogEntry, 0, len(selected))
+		for _, id := range selected {
+			capabilities, ok := out.capabilities[id]
+			if !ok {
+				// The allowlist can emit a different spelling. Recheck that ID using
+				// the same routes instead of borrowing capabilities case-insensitively.
+				_, capabilities = catalogModelOperations(group, platform, nonVideoOwners, accounts, eligible, enabledRoutes, defaultIDs, id, resolver)
+			}
+			out.selected = append(out.selected, ModelCatalogEntry{ID: id, Capabilities: capabilities.public()})
+		}
 	}
 	return out
 }
@@ -303,25 +341,34 @@ var catalogRouteEndpoints = [...]string{
 	CompositeRouteEndpointGemini, CompositeRouteEndpointImages, CompositeRouteEndpointVideos,
 }
 
-func catalogModelOperations(group *Group, platform string, textOwners, videoOwners, accounts []Account, routes []CompositeModelRoute, defaults map[string]map[string]struct{}, id string) catalogOperation {
+func catalogModelOperations(group *Group, platform string, textOwners, videoOwners, accounts []Account, routes []CompositeModelRoute, defaults map[string]map[string]struct{}, id string, resolver *catalogCapabilityResolver) (catalogOperation, catalogCapabilities) {
 	var ops catalogOperation
-	if platform == group.Platform && group.AllowVideoGeneration && videoModelRoutableForAccounts(group, videoOwners, accounts, routes, id) {
-		ops |= catalogVideo
+	var capabilities catalogCapabilities
+	if platform == group.Platform && group.AllowVideoGeneration {
+		video := catalogVideoSupport(group, videoOwners, accounts, routes, id)
+		if video.visible {
+			ops |= catalogVideo
+			capabilities.video = video
+		}
 	}
 	if platform == group.Platform && GroupAllowsImageGeneration(group) && catalogSeedanceSupported(platform, accounts, id) {
 		// Seedance is a separate Ark task protocol. Its ingress currently uses
 		// the image-generation gate, not the native /videos feature switch.
 		ops |= catalogVideo
+		capabilities.video.supported = true
+		capabilities.video.inputs |= catalogText | catalogImageInput
 	}
 	if platform != PlatformComposite {
 		for i := range accounts {
 			a := &accounts[i]
 			if catalogAccountPlatform(platform, a) && (a.Platform == platform || mixedListingModelAllowed(platform, id)) &&
 				catalogAccountDeclares(a, defaults[a.Platform], id) {
-				ops |= catalogAccountOperations(group, a, id, id)
+				accountOps := catalogAccountOperations(group, a, id, id)
+				ops |= accountOps
+				capabilities.merge(resolver.accountCapabilities(group, a, id, "", accountOps, catalogModelModalities{}))
 			}
 		}
-		return ops
+		return ops, capabilities
 	}
 
 	// Each endpoint has its own winning route; never validate a shadowed route.
@@ -362,10 +409,12 @@ func catalogModelOperations(group *Group, platform string, textOwners, videoOwne
 			if !routed && owner.Matched && CompositeAccountClaimStrength(a, id) < owner.RequiredClaimStrength {
 				continue
 			}
-			ops |= catalogEndpointOperations(endpoint, a, catalogAccountOperations(group, a, id, target))
+			accountOps := catalogEndpointOperations(endpoint, a, catalogAccountOperations(group, a, id, target))
+			ops |= accountOps
+			capabilities.merge(resolver.accountCapabilities(group, a, target, endpoint, accountOps, catalogModelModalities{}))
 		}
 	}
-	return ops
+	return ops, capabilities
 }
 
 func catalogSeedanceSupported(platform string, accounts []Account, id string) bool {

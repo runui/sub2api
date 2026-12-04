@@ -97,7 +97,7 @@ func (s *adminServiceImpl) GetGroupModelsListCandidates(ctx context.Context, id 
 	if platform == "" {
 		platform = group.Platform
 	}
-	catalog, err := loadGroupModelCatalog(ctx, s.accountRepo, s.compositeRouteRepo, group, platform)
+	catalog, err := loadGroupModelCatalog(ctx, s.accountRepo, s.compositeRouteRepo, group, platform, nil)
 	if err != nil {
 		return nil, err
 	}

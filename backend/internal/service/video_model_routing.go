@@ -25,7 +25,7 @@ func (s *GatewayService) resolveVideoModelOwnership(ctx context.Context, groupID
 
 // Resolve the winning video route before checking its target account. A route
 // with no usable target must not fall back to an unrelated account mapping.
-func videoModelRoutableForAccounts(group *Group, ownershipAccounts, eligibleAccounts []Account, routes []CompositeModelRoute, model string) bool {
+func catalogVideoSupport(group *Group, ownershipAccounts, eligibleAccounts []Account, routes []CompositeModelRoute, model string) catalogVideoCapability {
 	platform, target := "", model
 	if route, ok := matchCompositeRoute(routes, model, CompositeRouteEndpointVideos); ok {
 		platform = route.TargetPlatform
@@ -36,20 +36,46 @@ func videoModelRoutableForAccounts(group *Group, ownershipAccounts, eligibleAcco
 	switch platform {
 	case PlatformGrok:
 		if group.Platform != PlatformGrok && group.Platform != PlatformComposite {
-			return false
+			return catalogVideoCapability{}
 		}
 	case PlatformFal:
 		if group.IsSubscriptionType() {
-			return false
+			return catalogVideoCapability{}
 		}
 	default:
-		return false
+		return catalogVideoCapability{}
 	}
 	matches := providerModelCapabilities["video.generate"][platform]
-	return slices.ContainsFunc(eligibleAccounts, func(account Account) bool {
-		return account.Platform == platform && matches(&account, target) &&
-			(platform != PlatformGrok || account.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityGrokVideoGeneration))
-	})
+	var support catalogVideoCapability
+	for i := range eligibleAccounts {
+		account := &eligibleAccounts[i]
+		if account.Platform != platform {
+			continue
+		}
+		if platform == PlatformGrok {
+			if matches(account, target) && account.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityGrokVideoGeneration) {
+				support.visible = true
+				// Unobserved OAuth accounts remain scheduler candidates for the
+				// billing probe. Discovery does not run that probe or claim access.
+				if eligible, _ := account.GrokMediaGenerationEligibility(); eligible {
+					support.supported = true
+					support.inputs |= catalogText | catalogImageInput
+				}
+			}
+			continue
+		}
+		if upstream, ok := falVideoAccountModel(account, target); ok {
+			support.visible = true
+			support.supported = true
+			support.inputs |= catalogText
+			// The legacy Imagine adapter chooses its endpoint from the input.
+			// Other fal IDs have fixed profiles, including whether image is accepted.
+			if upstream == falVideoUpstreamModel || falVideoProfiles[upstream].ImageField != "" {
+				support.inputs |= catalogImageInput
+			}
+		}
+	}
+	return support
 }
 
 func videoModelOwnership(accounts []Account, model string) CompositeModelOwnership {

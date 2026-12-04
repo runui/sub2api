@@ -73,7 +73,7 @@ func TestVideoModelCatalogUsesGroupVideoRoutesAndAllowlist(t *testing.T) {
 	accounts := []Account{fal, grok}
 	group := &Group{ID: 1, Platform: PlatformComposite, AllowVideoGeneration: true}
 	listed := func() []string {
-		return projectCatalogAllowlist(buildGroupModelCatalog(group, group.Platform, accounts, routes).videoIDs(), group.ModelAllowlist)
+		return projectCatalogAllowlist(buildGroupModelCatalog(group, group.Platform, accounts, routes, nil).videoIDs(), group.ModelAllowlist)
 	}
 	require.Equal(t, []string{"fal-video", "grok-video", "public"}, listed())
 	group.ModelAllowlist = GroupModelAllowlist{Enabled: true, Models: []string{"alias-video", "public", "text", "shared"}}
