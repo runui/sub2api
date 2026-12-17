@@ -16,6 +16,7 @@ import (
 	dbusersub "github.com/Wei-Shaw/sub2api/ent/usersubscription"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/usagestats"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/videotask"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
@@ -675,6 +676,17 @@ func scanUsageLog(scanner interface{ Scan(...any) error }) (*service.UsageLog, e
 	}
 	if inboundEndpoint.Valid {
 		log.InboundEndpoint = &inboundEndpoint.String
+		// usage_logs has no media_type column. The task's canonical ingress
+		// survives profile changes and distinguishes audio from other per-call use.
+		if videotask.IsID(log.RequestID) {
+			media := videotask.MediaOutput(inboundEndpoint.String)
+			if inboundEndpoint.String == videotask.VideoGenerationPath {
+				media = "video"
+			}
+			if media != "" {
+				log.MediaType = &media
+			}
+		}
 	}
 	if upstreamEndpoint.Valid {
 		log.UpstreamEndpoint = &upstreamEndpoint.String

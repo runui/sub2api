@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -536,6 +537,117 @@ func TestFalVideoCompletesAndRetriesSettlementWithoutPollingAgain(t *testing.T) 
 	require.NotNil(t, usage.logs[0].UpstreamRequestID)
 	require.Equal(t, "queue-job", *usage.logs[0].UpstreamRequestID)
 	require.Equal(t, 1.50, usage.logs[0].ActualCost)
+}
+
+func TestFalUnavailableModelReleasesReservation(t *testing.T) {
+	s, store, billing, usage, req := falVideoFixture()
+	var posts int
+	s.transport = falVideoTestTransport{do: func(r *http.Request, _ string, _ int64, _ int) (*http.Response, error) {
+		switch r.URL.Path {
+		case "/" + falVideoTextEndpoint:
+			posts++
+			return falVideoJSON(falVideoTestReference), nil
+		case falVideoTestStatusPath:
+			return falVideoJSON(`{"status":"COMPLETED","request_id":"queue-job"}`), nil
+		case falVideoTestResultPath:
+			resp := falVideoJSON(`{"detail":[{"type":"downstream_service_unavailable","msg":"Downstream service unavailable"}]}`)
+			resp.StatusCode = http.StatusGatewayTimeout
+			return resp, nil
+		default:
+			return nil, errors.New("unexpected upstream request")
+		}
+	}}
+	ctx := context.Background()
+	ack, err := s.Submit(ctx, req)
+	require.NoError(t, err)
+	require.NoError(t, advanceFalVideoFixture(ctx, t, s, store))
+	require.NoError(t, advanceFalVideoFixture(ctx, t, s, store))
+	require.Equal(t, "failed", store.task.State)
+	require.Equal(t, "provider_unavailable", store.task.ErrorCode)
+	replay, err := s.Submit(ctx, req)
+	require.NoError(t, err)
+	require.Equal(t, ack.ID, replay.ID)
+	require.Equal(t, 1, posts)
+	require.Equal(t, []bool{false}, billing.settled)
+	require.Empty(t, usage.logs)
+}
+
+func TestFalContentRetriesTransientConnectionFailureOnce(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		first  error
+		second error
+		cancel bool
+		calls  int
+	}{
+		{"handshake timeout", os.ErrDeadlineExceeded, nil, false, 2},
+		{"repeated disconnect", io.ErrUnexpectedEOF, io.EOF, false, 2},
+		{"canceled client", os.ErrDeadlineExceeded, nil, true, 1},
+		{"disallowed address", errors.New("address not allowed"), nil, false, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			client := *falVideoContentClient
+			calls := 0
+			client.Transport = falContentTransport{falVideoTestRoundTripper(func(req *http.Request) (*http.Response, error) {
+				calls++
+				require.Equal(t, falVideoTestCDN, req.URL.String())
+				require.Equal(t, "bytes=10-19", req.Header.Get("Range"))
+				require.Empty(t, req.Header.Get("Authorization"))
+				if calls == 1 {
+					if tc.cancel {
+						cancel()
+					}
+					return nil, tc.first
+				}
+				if tc.second != nil {
+					return nil, tc.second
+				}
+				return &http.Response{StatusCode: http.StatusPartialContent, Body: http.NoBody}, nil
+			})}
+			s := &FalVideoService{contentDo: client.Do}
+			resp, err := s.OpenContent(ctx, videotask.Task{State: "succeeded", ResultURL: falVideoTestCDN}, "bytes=10-19")
+			require.Equal(t, tc.calls, calls)
+			if tc.calls == 2 && tc.second == nil {
+				require.NoError(t, err)
+				require.NoError(t, resp.Body.Close())
+			} else {
+				require.ErrorIs(t, err, ErrVideoTaskUpstream)
+			}
+		})
+	}
+}
+
+func TestFalVideoContentFollowsAccountProxyWithoutSendingCredentials(t *testing.T) {
+	s, _, _, _, _ := falVideoFixture()
+	account := s.accounts.(falVideoTestAccounts).account
+	task := videotask.Task{AccountID: account.ID, State: "succeeded", ResultURL: falVideoTestCDN}
+	transport := falVideoContentClient.Transport.(falContentTransport).RoundTripper.(*imageDownloadTransport)
+	var requests []*http.Request
+	s.contentDo = func(req *http.Request) (*http.Response, error) {
+		requests = append(requests, req)
+		return falVideoJSON("content"), nil
+	}
+	account.Proxy = &Proxy{Protocol: "socks5h", Host: "proxy.example", Port: 1080, Username: "proxy-user", Password: "proxy-password"}
+	for range 2 {
+		resp, err := s.OpenContent(context.Background(), task, "bytes=0-9")
+		require.NoError(t, err)
+		require.NoError(t, resp.Body.Close())
+		account.Proxy = nil
+	}
+	require.Len(t, requests, 2)
+	proxy, err := transport.proxy(requests[0])
+	require.NoError(t, err)
+	require.NotNil(t, proxy)
+	require.Equal(t, "socks5h://proxy-user:proxy-password@proxy.example:1080", proxy.String())
+	proxy, err = transport.proxy(requests[1])
+	require.NoError(t, err)
+	require.Nil(t, proxy)
+	for _, req := range requests {
+		require.Equal(t, falVideoTestCDN, req.URL.String())
+		require.Equal(t, http.Header{"Range": {"bytes=0-9"}}, req.Header)
+	}
 }
 
 func TestFalVideoContentUsesUncredentialedRangeRequest(t *testing.T) {

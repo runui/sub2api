@@ -5,10 +5,50 @@ import (
 	"encoding/json"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/falmodel"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/lib/pq"
 )
 
 var _ service.AccountModelCatalogSnapshotRepository = (*accountRepository)(nil)
+
+var _ service.FalProfileRepository = (*accountRepository)(nil)
+
+func (r *accountRepository) ListFalProfiles(ctx context.Context, endpoints []string) ([]falmodel.Profile, error) {
+	rows, err := clientFromContext(ctx, r.client).QueryContext(ctx, `SELECT profile FROM fal_model_profiles WHERE $1::text[] IS NULL OR endpoint = ANY($1)`, pq.Array(endpoints))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var profiles []falmodel.Profile
+	for rows.Next() {
+		var raw []byte
+		var p falmodel.Profile
+		if err := rows.Scan(&raw); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(raw, &p); err != nil {
+			return nil, err
+		}
+		profiles = append(profiles, p)
+	}
+	return profiles, rows.Err()
+}
+
+func (r *accountRepository) SaveFalProfile(ctx context.Context, p falmodel.Profile) error {
+	raw, err := json.Marshal(p)
+	if err != nil {
+		return err
+	}
+	_, err = clientFromContext(ctx, r.client).ExecContext(ctx, `INSERT INTO fal_model_profiles (endpoint, profile) VALUES ($1, $2::jsonb)
+		ON CONFLICT (endpoint) DO UPDATE SET profile = EXCLUDED.profile, updated_at = NOW()`, p.Endpoint, string(raw))
+	return err
+}
+
+func (r *accountRepository) DeleteFalProfile(ctx context.Context, endpoint string) error {
+	_, err := clientFromContext(ctx, r.client).ExecContext(ctx, `DELETE FROM fal_model_profiles WHERE endpoint = $1`, endpoint)
+	return err
+}
 
 func (r *accountRepository) GetAccountModelCatalogSnapshot(ctx context.Context, accountID int64, source string) (*service.UpstreamModelCatalog, error) {
 	rows, err := clientFromContext(ctx, r.client).QueryContext(ctx, `

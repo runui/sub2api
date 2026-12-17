@@ -202,6 +202,32 @@ func TestRejectInvalidReferenceBeforeSendingCredentials(t *testing.T) {
 	}
 }
 
+func TestQueueReferenceForPublicAlias(t *testing.T) {
+	const endpoint, deployment = "minimax/h3-image/edit", "fal-ai/minimax-h3-image-cpu/edit"
+	for _, tc := range []struct {
+		path    string
+		allowed bool
+	}{
+		{endpoint, true}, {"minimax/h3-image", true}, {deployment, true}, {"fal-ai/minimax-h3-image-cpu", true},
+		{"fal-ai/minimax-h3-image-cpu/highspeed", false}, {"fal-ai/other", false},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			client := NewClient(func(r *http.Request) (*http.Response, error) {
+				if r.URL.Path != "/"+endpoint {
+					t.Fatalf("submitted to %s", r.URL)
+				}
+				url := "https://queue.fal.run/" + tc.path + "/requests/" + requestID
+				body, _ := json.Marshal(Reference{RequestID: requestID, StatusURL: url + "/status", ResponseURL: url})
+				return response(http.StatusOK, "application/json", string(body)), nil
+			})
+			_, err := client.SubmitJSONWithDeployment(context.Background(), "test-key", endpoint, deployment, json.RawMessage(`{}`))
+			if (err == nil) != tc.allowed {
+				t.Fatalf("unexpected queue reference result: %v", err)
+			}
+		})
+	}
+}
+
 func TestSubmitRejectsUnrelatedReference(t *testing.T) {
 	for _, path := range []string{
 		"xai/other-app",
@@ -277,6 +303,7 @@ func TestHTTPErrorAndRedirect(t *testing.T) {
 	}{
 		{429, "application/problem+json", `{"detail":"try again","type":"rate_limit"}`, "rate_limit", "try again"},
 		{422, "application/json", `{"detail":[{"msg":"invalid input"}]}`, "", ""},
+		{504, "application/json", `{"detail":[{"msg":"private detail","type":"downstream_service_unavailable","input":"secret"}]}`, "downstream_service_unavailable", ""},
 		{500, "application/json", `{"error":"runner failed","error_type":"runner_server_error"}`, "runner_server_error", "runner failed"},
 		{502, "text/html", "not JSON", "", ""},
 		{307, "application/json", `{"detail":"redirect"}`, "", ""},

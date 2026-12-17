@@ -25,6 +25,9 @@ func TestVideoTaskReadAuth(t *testing.T) {
 		want                      int
 	}{
 		{"empty balance", "/v1/videos/:request_id", "/v1/videos/" + id, service.StatusActive, nil, http.StatusNoContent},
+		{"media empty balance", "/v1/media/:request_id", "/v1/media/" + id, service.StatusActive, nil, http.StatusNoContent},
+		{"media quota exhausted", "/v1/media/:request_id/content", "/v1/media/" + id + "/content", service.StatusAPIKeyQuotaExhausted, nil, http.StatusNoContent},
+		{"media expired", "/v1/media/:request_id", "/v1/media/" + id, service.StatusActive, &past, http.StatusForbidden},
 		{"quota exhausted", "/videos/generations/:request_id/content", "/videos/generations/" + id + "/content", service.StatusAPIKeyQuotaExhausted, nil, http.StatusNoContent},
 		{"expired", "/v1/videos/:request_id", "/v1/videos/" + id, service.StatusActive, &past, http.StatusForbidden},
 		{"legacy task", "/v1/videos/:request_id", "/v1/videos/xai-id", service.StatusActive, nil, http.StatusForbidden},
@@ -69,18 +72,22 @@ func TestVideoTaskReplayAuthDefersOnlySpendingDenial(t *testing.T) {
 			repo := &stubApiKeyRepo{getByKey: func(context.Context, string) (*service.APIKey, error) { return key, nil }}
 			keys := service.NewAPIKeyService(repo, nil, nil, nil, nil, nil, cfg)
 			r := gin.New()
-			r.POST("/v1/videos/generations", gin.HandlerFunc(NewAPIKeyAuthMiddleware(keys, nil, cfg)), func(c *gin.Context) {
+			r.Use(gin.HandlerFunc(NewAPIKeyAuthMiddleware(keys, nil, cfg)))
+			handle := func(c *gin.Context) {
 				if !tt.replay && RejectVideoTaskSpendingDenial(c) {
 					return
 				}
 				c.Status(http.StatusNoContent)
-			})
-			req := httptest.NewRequest(http.MethodPost, "/v1/videos/generations", nil)
-			req.Header.Set("Authorization", "Bearer "+key.Key)
-			req.Header.Set("Idempotency-Key", tt.idempotency)
-			w := httptest.NewRecorder()
-			r.ServeHTTP(w, req)
-			require.Equal(t, tt.want, w.Code, w.Body.String())
+			}
+			for _, path := range []string{"/v1/videos/generations", "/v1/media/image/generations", "/v1/media/audio/generations"} {
+				r.POST(path, handle)
+				req := httptest.NewRequest(http.MethodPost, path, nil)
+				req.Header.Set("Authorization", "Bearer "+key.Key)
+				req.Header.Set("Idempotency-Key", tt.idempotency)
+				w := httptest.NewRecorder()
+				r.ServeHTTP(w, req)
+				require.Equal(t, tt.want, w.Code, "%s: %s", path, w.Body.String())
+			}
 		})
 	}
 }

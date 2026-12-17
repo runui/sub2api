@@ -88,6 +88,7 @@ func (h *VideoTaskHandler) tryReplay(c *gin.Context, key *service.APIKey, model,
 	}
 	req.Model, req.UserID, req.APIKeyID, req.GroupID = model, subject.UserID, key.ID, *key.GroupID
 	req.IdempotencyKey = strings.TrimSpace(values[0])
+	req.MediaType = videotask.MediaOutput(c.FullPath())
 	task, found, err := h.tasks.Replay(c.Request.Context(), req)
 	if !found && err == nil {
 		return false
@@ -111,12 +112,18 @@ func (h *VideoTaskHandler) create(c *gin.Context, key *service.APIKey, subject m
 		writeVideoTaskServiceError(c, service.ErrVideoTaskNotFound, "")
 		return
 	}
-	if !key.Group.AllowVideoGeneration {
+	// Output is bound by the route, never by a user-controlled JSON field.
+	output := videotask.MediaOutput(c.FullPath())
+	if output == "image" && !service.GroupAllowsImageGeneration(key.Group) {
+		videoTaskError(c, http.StatusForbidden, "permission_error", "image_generation_disabled", "Image generation is not enabled for this group", "")
+		return
+	}
+	if output == "" && !key.Group.AllowVideoGeneration {
 		writeVideoTaskServiceError(c, service.ErrVideoGenerationDisabled, "")
 		return
 	}
 	if strings.HasPrefix(mediaType, "multipart/") {
-		videoTaskError(c, http.StatusBadRequest, "invalid_request_error", "", "Send a JSON video generation request", "")
+		videoTaskError(c, http.StatusBadRequest, "invalid_request_error", "", "Send a JSON media generation request", "")
 		return
 	}
 	req, err := parseVideoTaskRequest(body)
@@ -126,11 +133,12 @@ func (h *VideoTaskHandler) create(c *gin.Context, key *service.APIKey, subject m
 	}
 	subscription, _ := middleware.GetSubscriptionFromContext(c)
 	if subscription != nil || key.Group.IsSubscriptionType() {
-		videoTaskError(c, http.StatusBadRequest, "invalid_request_error", "", "Video generation requires a balance-billed group", "")
+		videoTaskError(c, http.StatusBadRequest, "invalid_request_error", "", "Media generation requires a balance-billed group", "")
 		return
 	}
 	req.Model, req.UserID, req.APIKeyID, req.GroupID = model, subject.UserID, key.ID, *key.GroupID
 	req.APIKey, req.RoutingModel = key, routingModel
+	req.MediaType = output
 	if values := c.Request.Header.Values("Idempotency-Key"); len(values) > 1 {
 		videoTaskError(c, http.StatusBadRequest, "invalid_request_error", "", "Send only one Idempotency-Key header", "")
 		return
@@ -140,6 +148,8 @@ func (h *VideoTaskHandler) create(c *gin.Context, key *service.APIKey, subject m
 	setOpsEndpointContext(c, "", int16(service.RequestTypeSync))
 	if h.gateway != nil {
 		reqLog := requestLogger(c, "handler.video_task.create", zap.Int64("user_id", subject.UserID), zap.Int64("api_key_id", key.ID), zap.String("model", model))
+		// The existing moderation protocol accepts text and still images. A
+		// source video is passed to fal only, never fetched as a still image.
 		moderation := service.OpenAIImagesRequest{Prompt: req.Prompt}
 		if req.ImageURL != "" {
 			moderation.InputImageURLs = []string{req.ImageURL}
@@ -155,12 +165,14 @@ func (h *VideoTaskHandler) create(c *gin.Context, key *service.APIKey, subject m
 			return
 		}
 		streamStarted := false
-		mediaRelease, acquired := h.gateway.acquireImageGenerationSlot(c, streamStarted)
-		if !acquired {
-			return
-		}
-		if mediaRelease != nil {
-			defer mediaRelease()
+		if output != "audio" {
+			mediaRelease, acquired := h.gateway.acquireImageGenerationSlot(c, streamStarted)
+			if !acquired {
+				return
+			}
+			if mediaRelease != nil {
+				defer mediaRelease()
+			}
 		}
 		release, acquired := h.gateway.acquireResponsesUserSlot(c, subject.UserID, subject.Concurrency, false, &streamStarted, reqLog)
 		if !acquired {
@@ -216,6 +228,8 @@ func parseVideoTaskRequest(body []byte) (service.VideoTaskRequest, error) {
 			dest = &req.Resolution
 		case "aspect_ratio":
 			dest = &req.AspectRatio
+		case "video_url":
+			dest = &req.VideoURL
 		case "image", "image_url":
 			if image != nil {
 				return req, errors.New("specify only one of image and image_url")
@@ -223,7 +237,7 @@ func parseVideoTaskRequest(body []byte) (service.VideoTaskRequest, error) {
 			image = value
 			continue
 		default:
-			return req, fmt.Errorf("unsupported video generation field %.64q", field)
+			return req, fmt.Errorf("unsupported media generation field %.64q", field)
 		}
 		if bytes.Equal(value, []byte("null")) || json.Unmarshal(value, dest) != nil {
 			return req, fmt.Errorf("invalid value for %s", field)
@@ -235,17 +249,24 @@ func parseVideoTaskRequest(body []byte) (service.VideoTaskRequest, error) {
 	if _, specified := fields["duration"]; specified && req.Duration <= 0 {
 		return req, errors.New("duration must be a positive integer")
 	}
+	if _, specified := fields["video_url"]; specified {
+		if image != nil || !validTaskMediaURL(req.VideoURL) {
+			return req, errors.New("video_url must be a single public HTTPS URL without an image")
+		}
+	}
 	if image != nil {
 		rawURL := strings.TrimSpace(videoTaskImageURL(image))
-		u, err := url.Parse(rawURL)
-		if err != nil || len(rawURL) > 8192 || u.Scheme != "https" || u.Hostname() == "" || u.User != nil ||
-			strings.ContainsAny(rawURL, " \\#") || (u.Port() != "" && u.Port() != "443") ||
-			urlvalidator.IsBlockedHost(strings.TrimSuffix(u.Hostname(), ".")) {
+		if !validTaskMediaURL(rawURL) {
 			return req, errors.New("image must contain a single public HTTPS URL")
 		}
 		req.ImageURL = rawURL
 	}
 	return req, nil
+}
+
+func validTaskMediaURL(raw string) bool {
+	u, err := url.Parse(raw)
+	return err == nil && len(raw) <= 8192 && u.Scheme == "https" && u.Hostname() != "" && u.User == nil && !strings.ContainsAny(raw, " \\#") && (u.Port() == "" || u.Port() == "443") && !urlvalidator.IsBlockedHost(strings.TrimSuffix(u.Hostname(), "."))
 }
 
 func videoTaskImageURL(raw json.RawMessage) string {
@@ -323,6 +344,10 @@ func (h *VideoTaskHandler) lookup(c *gin.Context) (videotask.Task, bool) {
 		writeVideoTaskServiceError(c, err, "")
 		return videotask.Task{}, false
 	}
+	if strings.HasPrefix(c.FullPath(), "/v1/media/") != (task.MediaType == "image" || task.MediaType == "audio") {
+		writeVideoTaskServiceError(c, service.ErrVideoTaskNotFound, "")
+		return videotask.Task{}, false
+	}
 	setOpsRequestContext(c, task.Model, false)
 	return task, true
 }
@@ -343,7 +368,14 @@ func (h *VideoTaskHandler) Status(c *gin.Context) {
 		if duration <= 0 {
 			duration = float64(task.Duration)
 		}
-		video := gin.H{"url": prefix + "/videos/" + url.PathEscape(task.ID) + "/content", "duration": duration}
+		kind, collection := "video", "/videos/"
+		if task.MediaType == "image" || task.MediaType == "audio" {
+			kind, collection = task.MediaType, "/media/"
+		}
+		video := gin.H{"url": prefix + collection + url.PathEscape(task.ID) + "/content"}
+		if kind == "video" || duration > 0 {
+			video["duration"] = duration
+		}
 		if task.Width > 0 {
 			video["width"] = task.Width
 		}
@@ -353,13 +385,17 @@ func (h *VideoTaskHandler) Status(c *gin.Context) {
 		if task.Resolution != "" {
 			video["resolution"] = task.Resolution
 		}
-		response["status"], response["video"] = "done", video
+		response["status"], response[kind] = "done", video
 	case "failed":
 		response["status"] = "failed"
-		response["error"] = gin.H{"code": firstNonEmptyString(task.ErrorCode, "generation_failed"), "message": "Video generation failed"}
+		message := "Generation failed"
+		if task.ErrorCode == "provider_unavailable" {
+			message = "The provider could not reach the model. Try again later."
+		}
+		response["error"] = gin.H{"code": firstNonEmptyString(task.ErrorCode, "generation_failed"), "message": message}
 	case "unknown":
 		response["status"] = "failed"
-		response["error"] = gin.H{"code": "submission_unknown", "message": service.ErrVideoTaskSubmissionUnknown.Error()}
+		response["error"] = gin.H{"code": "submission_unknown", "message": taskSubmissionUnknown}
 	}
 	c.Header("Cache-Control", "no-store")
 	c.JSON(http.StatusOK, response)
@@ -371,7 +407,7 @@ func (h *VideoTaskHandler) Content(c *gin.Context) {
 		return
 	}
 	if task.State != "succeeded" {
-		videoTaskError(c, http.StatusConflict, "invalid_request_error", "video_not_ready", "Video content is not available", "")
+		videoTaskError(c, http.StatusConflict, "invalid_request_error", taskCode(c, "not_ready"), "Generated content is not available", "")
 		return
 	}
 	resp, err := h.tasks.OpenContent(c.Request.Context(), task, strings.TrimSpace(c.GetHeader("Range")))
@@ -388,7 +424,7 @@ func (h *VideoTaskHandler) Content(c *gin.Context) {
 	}
 	if resp.StatusCode == http.StatusRequestedRangeNotSatisfiable {
 		copyVideoTaskRangeHeaders(c, resp)
-		videoTaskError(c, resp.StatusCode, "invalid_request_error", "range_not_satisfiable", "Requested video range is not satisfiable", "")
+		videoTaskError(c, resp.StatusCode, "invalid_request_error", "range_not_satisfiable", "Requested range is not satisfiable", "")
 		return
 	}
 	contentType, params, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
@@ -397,6 +433,11 @@ func (h *VideoTaskHandler) Content(c *gin.Context) {
 	}
 	validContentType := strings.HasPrefix(contentType, "video/") || contentType == "application/octet-stream" ||
 		(resp.StatusCode == http.StatusPartialContent && contentType == "multipart/byteranges" && params["boundary"] != "")
+	if task.MediaType == "image" || task.MediaType == "audio" {
+		// Do not serve active documents such as SVG from the gateway origin.
+		validContentType = contentType == "application/octet-stream" || task.MediaType == "audio" && strings.HasPrefix(contentType, "audio/") ||
+			task.MediaType == "image" && (contentType == "image/png" || contentType == "image/jpeg" || contentType == "image/webp" || contentType == "image/avif" || contentType == "image/gif")
+	}
 	if (resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent) || err != nil || !validContentType {
 		writeVideoTaskServiceError(c, service.ErrVideoTaskUpstream, "")
 		return
@@ -425,32 +466,42 @@ func copyVideoTaskRangeHeaders(c *gin.Context, resp *http.Response) {
 	}
 }
 
+const taskSubmissionUnknown = "Submission outcome unknown. Check the request status before retrying."
+
+// Retain the established machine-readable error codes on the video API.
+func taskCode(c *gin.Context, suffix string) string {
+	if strings.HasPrefix(c.FullPath(), "/v1/media/") {
+		return "media_" + suffix
+	}
+	return "video_" + suffix
+}
+
 func writeVideoTaskServiceError(c *gin.Context, err error, id string) {
 	switch {
 	case errors.Is(err, service.ErrVideoGenerationDisabled):
 		videoTaskError(c, http.StatusForbidden, "permission_error", "video_generation_disabled", service.ErrVideoGenerationDisabled.Error(), "")
 	case errors.Is(err, service.ErrVideoModelPriceMissing):
-		videoTaskError(c, http.StatusBadRequest, "invalid_request_error", "video_price_missing", service.ErrVideoModelPriceMissing.Error(), "")
+		videoTaskError(c, http.StatusBadRequest, "invalid_request_error", taskCode(c, "price_missing"), "Configure a matching price for this model and output specification", "")
 	case errors.Is(err, service.ErrVideoTaskInvalid):
-		videoTaskError(c, http.StatusBadRequest, "invalid_request_error", "", service.ErrVideoTaskInvalid.Error(), "")
+		videoTaskError(c, http.StatusBadRequest, "invalid_request_error", "", "Invalid generation parameters for this model", "")
 	case errors.Is(err, service.ErrVideoTaskNotFound):
-		videoTaskError(c, http.StatusNotFound, "not_found_error", "", "Video request not found", "")
+		videoTaskError(c, http.StatusNotFound, "not_found_error", "", "Generation request not found", "")
 	case errors.Is(err, service.ErrVideoTaskConflict):
 		videoTaskError(c, http.StatusConflict, "invalid_request_error", "idempotency_conflict", service.ErrVideoTaskConflict.Error(), "")
 	case errors.Is(err, service.ErrVideoTaskSubmitting):
-		videoTaskError(c, http.StatusConflict, "api_error", "submission_in_progress", service.ErrVideoTaskSubmitting.Error(), id)
+		videoTaskError(c, http.StatusConflict, "api_error", "submission_in_progress", "Submission is still being recorded. Check the request status.", id)
 	case errors.Is(err, service.ErrVideoTaskInsufficientBalance):
-		videoTaskError(c, http.StatusForbidden, "billing_error", "insufficient_balance", service.ErrVideoTaskInsufficientBalance.Error(), "")
+		videoTaskError(c, http.StatusForbidden, "billing_error", "insufficient_balance", "Insufficient balance for generation", "")
 	case errors.Is(err, service.ErrVideoTaskKeyLimit):
-		videoTaskError(c, http.StatusTooManyRequests, "rate_limit_error", "rate_limit_exceeded", service.ErrVideoTaskKeyLimit.Error(), "")
+		videoTaskError(c, http.StatusTooManyRequests, "rate_limit_error", "rate_limit_exceeded", "Generation would exceed the API key spending limit", "")
 	case errors.Is(err, service.ErrVideoTaskSubmissionUnknown):
-		videoTaskError(c, http.StatusBadGateway, "upstream_error", "submission_unknown", service.ErrVideoTaskSubmissionUnknown.Error(), id)
+		videoTaskError(c, http.StatusBadGateway, "upstream_error", "submission_unknown", taskSubmissionUnknown, id)
 	case errors.Is(err, service.ErrVideoTaskUpstream):
-		videoTaskError(c, http.StatusBadGateway, "upstream_error", "", "Video provider request failed", "")
+		videoTaskError(c, http.StatusBadGateway, "upstream_error", "", "Media provider request failed", "")
 	case errors.Is(err, service.ErrVideoTaskTemporarilyUnavailable):
-		videoTaskError(c, http.StatusServiceUnavailable, "api_error", "", "Video generation is temporarily unavailable", "")
+		videoTaskError(c, http.StatusServiceUnavailable, "api_error", "", "Media generation is temporarily unavailable", "")
 	default:
-		videoTaskError(c, http.StatusInternalServerError, "api_error", "", "Video request failed", "")
+		videoTaskError(c, http.StatusInternalServerError, "api_error", "", "Media request failed", "")
 	}
 }
 

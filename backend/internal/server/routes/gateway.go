@@ -115,7 +115,7 @@ func RegisterGatewayRoutes(
 	videoGenerationHandler := func(c *gin.Context) {
 		key, _ := middleware.GetAPIKeyFromContext(c)
 		if key == nil || key.Group == nil {
-			c.JSON(http.StatusForbidden, gin.H{"error": gin.H{"type": "permission_error", "message": "Video generation requires a group"}})
+			c.JSON(http.StatusForbidden, gin.H{"error": gin.H{"type": "permission_error", "message": "Media generation requires a group"}})
 			return
 		}
 		body, err := pkghttputil.ReadRequestBodyWithPrealloc(c.Request)
@@ -129,6 +129,19 @@ func RegisterGatewayRoutes(
 		model := service.ExtractGrokMediaModel(c.GetHeader("Content-Type"), body)
 		// Replay belongs to the original task even if the model now routes elsewhere.
 		if h.VideoTask.ReplayCreate(c, model, body) {
+			return
+		}
+		// Media routes use explicit fal account mappings only. Resolve the model
+		// inside the executor so text and native video aliases cannot claim it.
+		if videotask.MediaOutput(c.FullPath()) != "" {
+			if middleware.RejectVideoTaskSpendingDenial(c) {
+				return
+			}
+			if model == "" {
+				c.JSON(http.StatusBadRequest, gin.H{"error": gin.H{"type": "invalid_request_error", "message": "model is required"}})
+				return
+			}
+			h.VideoTask.Create(c, service.PlatformFal, model, model, body)
 			return
 		}
 		if !key.Group.AllowVideoGeneration {
@@ -335,6 +348,10 @@ func RegisterGatewayRoutes(
 		// canonical /videos/generations route inside the Grok media forwarder.
 		gateway.POST("/videos", videoGenerationHandler)
 		gateway.POST("/videos/generations", videoGenerationHandler)
+		gateway.POST("/media/image/generations", videoGenerationHandler)
+		gateway.POST("/media/audio/generations", videoGenerationHandler)
+		gateway.GET("/media/:request_id", h.VideoTask.Status)
+		gateway.GET("/media/:request_id/content", h.VideoTask.Content)
 		gateway.POST("/videos/edits", videoEditHandler)
 		gateway.POST("/videos/extensions", videoExtensionHandler)
 		gateway.GET("/videos/generations/:request_id/content", videoContentHandler)
@@ -735,7 +752,7 @@ func compositeTargetPlatformMiddleware(
 		}
 		// 暂存文件无需模型路由，视频创建由专用 handler 在幂等重放检查后解析路由。
 		if c.Request == nil || c.Request.Method == http.MethodGet ||
-			isStagedVideoFilesRoute(c.FullPath()) ||
+			isStagedVideoFilesRoute(c.FullPath()) || videotask.MediaOutput(c.FullPath()) != "" ||
 			compositeRouteEndpointForPath(c.FullPath()) == service.CompositeRouteEndpointVideos {
 			c.Next()
 			return

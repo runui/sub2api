@@ -41,11 +41,16 @@ func falVideoResolutionPriceKey(resolution string) string {
 }
 
 func quoteFalVideo(group *Group, profile falVideoProfile, input falvideo.Input, multiplier float64) (float64, error) {
+	// Imported endpoints require an explicit unified rule. A historical price
+	// keyed by a previously unsupported ID cannot enable a new contract.
+	if profile.Output != "" && group.VideoModelBillingRules == nil {
+		return 0, ErrVideoModelPriceMissing
+	}
 	id := profile.Endpoint
 	if profile.Version == falVideoImagine15Version {
 		id = VideoPriceFamilyGrokImagineVideo15
 	}
-	unit, rate, ok := exactGroupVideoRate(group, id, falVideoResolutionPriceKey(input.Resolution), falVideoSpecFromInput(input).key(), profile.SpecPricing)
+	unit, rate, ok := exactGroupVideoRate(group, id, falVideoResolutionPriceKey(input.Resolution), profile.specKey(falVideoSpecFromInput(input)), profile.SpecPricing)
 	if ok && positiveVideoQuote(rate) {
 		if amount := videoRuleCost(unit, rate, 1, input.Duration, multiplier).ActualCost; positiveVideoQuote(amount) {
 			return amount, nil

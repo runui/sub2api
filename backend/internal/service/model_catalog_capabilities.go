@@ -69,14 +69,15 @@ type catalogVideoCapability struct {
 }
 
 type catalogCapabilities struct {
-	text, image bool
-	inputs      catalogModalities
-	video       catalogVideoCapability
+	text, image, audio bool
+	inputs             catalogModalities
+	video              catalogVideoCapability
 }
 
 func (c *catalogCapabilities) merge(other catalogCapabilities) {
 	c.text = c.text || other.text
 	c.image = c.image || other.image
+	c.audio = c.audio || other.audio
 	c.inputs |= other.inputs
 	c.video.supported = c.video.supported || other.video.supported
 	c.video.inputs |= other.video.inputs
@@ -91,6 +92,10 @@ func (c catalogCapabilities) public() *ModelCapabilities {
 	if c.image {
 		out.Operations = append(out.Operations, "image.generate")
 		out.OutputModalities = append(out.OutputModalities, "image")
+	}
+	if c.audio {
+		out.Operations = append(out.Operations, "audio.generate")
+		out.OutputModalities = append(out.OutputModalities, "audio")
 	}
 	if c.video.supported {
 		out.Operations = append(out.Operations, "video.generate")
@@ -225,7 +230,7 @@ func catalogTextEndpoint(a *Account, endpoint string) bool {
 	case "", CompositeRouteEndpointResponses, CompositeRouteEndpointChatCompletions, CompositeRouteEndpointMessages, CompositeRouteEndpointGemini:
 		return true
 	case CompositeRouteEndpointAny:
-		return a.Platform == PlatformTypeSafe
+		return a.IsSystemOneCapable()
 	default:
 		// catalogInference also covers embeddings and token counting.
 		return false

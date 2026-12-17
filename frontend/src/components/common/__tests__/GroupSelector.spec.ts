@@ -20,8 +20,25 @@ const mountSelector = (modelValue: number[] = []) => mount(GroupSelector, {
   global: { stubs: { GroupBadge: { props: ['name'], template: '<span>{{ name }}</span>' }, Icon: true } }
 })
 
-describe('GroupSelector simple-mode binding policy', () => {
+describe('GroupSelector binding policy', () => {
   beforeEach(() => { authState.isSimpleMode = false })
+
+  it('allows fal binding before enabling media, including video-only groups, and excludes subscriptions', async () => {
+    const wrapper = mountSelector()
+    await wrapper.setProps({
+      platform: 'fal',
+      groups: [
+        { ...groups[0], name: 'Audio', platform: 'openai', subscription_type: 'standard', allow_image_generation: false },
+        { ...groups[1], name: 'Video', subscription_type: 'standard', allow_image_generation: false, allow_video_generation: true },
+        { ...groups[1], id: 3, name: 'Subscription', subscription_type: 'subscription', allow_image_generation: true }
+      ]
+    })
+    expect(wrapper.text()).toContain('Audio')
+    expect(wrapper.text()).toContain('Video')
+    expect(wrapper.text()).not.toContain('Subscription')
+    await wrapper.get('input[value="2"]').setValue(true)
+    expect(wrapper.emitted('update:modelValue')).toEqual([[[2]]])
+  })
 
   it('hides composite groups in simple mode and preserves basic groups', () => {
     authState.isSimpleMode = true

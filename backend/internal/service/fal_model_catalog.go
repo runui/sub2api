@@ -9,6 +9,9 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/pkg/falmodel"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/falvideo"
 )
 
 func buildFalVideoCatalogRequest(ctx context.Context, account *Account, cursor string) (*http.Request, error) {
@@ -36,7 +39,8 @@ func buildFalVideoCatalogRequest(ctx context.Context, account *Account, cursor s
 
 type falCatalogPage struct {
 	Models []struct {
-		EndpointID string `json:"endpoint_id"`
+		EndpointID string          `json:"endpoint_id"`
+		OpenAPI    json.RawMessage `json:"openapi"`
 		Metadata   struct {
 			Status   string `json:"status"`
 			Category string `json:"category"`
@@ -191,13 +195,21 @@ func finishFalModelCatalog(entries map[string]UpstreamModelCapability) *Upstream
 // Project current adapter support over discovery, including older snapshots.
 // Neither prices nor the runtime submission gate determine catalog selection.
 func projectFalModelCatalog(result *UpstreamModelCatalog) *UpstreamModelCatalog {
+	return projectFalCatalogWithProfiles(result, nil)
+}
+
+func projectFalCatalogWithProfiles(result *UpstreamModelCatalog, profiles falVideoRegistry) *UpstreamModelCatalog {
 	copy := *result
 	copy.Models = []string{}
 	copy.Capabilities = append([]UpstreamModelCapability(nil), result.Capabilities...)
 	for i := range copy.Capabilities {
 		entry := &copy.Capabilities[i]
 		profile, registered := falVideoProfiles[entry.ID]
+		if imported, ok := profiles[entry.ID]; ok && !falBuiltin(entry.ID) {
+			profile, registered, entry.Source = imported, true, "fal_schema"
+		}
 		entry.Ready = entry.Status == "active" && (registered || entry.ID == falVideoUpstreamModel)
+		entry.CanImport = !registered && entry.Status == "active" && !falBuiltin(entry.ID) && entry.Reason != "training_endpoint" && falmodel.CategoryOutput(entry.Category) != "" && falvideo.ValidEndpointID(entry.ID)
 		entry.RequiresPrice = entry.Ready && registered
 		if !entry.Ready {
 			if entry.Reason == "" {
@@ -205,10 +217,14 @@ func projectFalModelCatalog(result *UpstreamModelCatalog) *UpstreamModelCatalog 
 			}
 			continue
 		}
-		entry.Reason, entry.Operations, entry.OutputModalities = "", []string{"video.generate"}, []string{"video"}
+		output := firstNonEmpty(profile.Output, "video")
+		entry.Reason, entry.Operations, entry.OutputModalities = "", []string{output + ".generate"}, []string{output}
 		entry.InputModalities = []string{"text"}
 		if profile.ImageField != "" || entry.ID == falVideoUpstreamModel {
 			entry.InputModalities = append(entry.InputModalities, "image")
+		}
+		if profile.VideoField != "" {
+			entry.InputModalities = append(entry.InputModalities, "video")
 		}
 		copy.Models = append(copy.Models, entry.ID)
 	}

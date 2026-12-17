@@ -389,7 +389,7 @@ func isVideoTaskRead(c *gin.Context) bool {
 		return false
 	}
 	switch strings.TrimPrefix(c.FullPath(), "/v1") {
-	case "/videos/:request_id", "/videos/:request_id/content", "/videos/generations/:request_id", "/videos/generations/:request_id/content",
+	case "/media/:request_id", "/media/:request_id/content", "/videos/:request_id", "/videos/:request_id/content", "/videos/generations/:request_id", "/videos/generations/:request_id/content",
 		"/videos/edits/:request_id", "/videos/edits/:request_id/content", "/videos/extensions/:request_id", "/videos/extensions/:request_id/content":
 		return true
 	default:
@@ -404,7 +404,7 @@ func canReplayVideoTask(c *gin.Context, key *service.APIKey) bool {
 		return false
 	}
 	switch c.FullPath() {
-	case "/v1/videos", "/v1/videos/generations", "/videos", "/videos/generations":
+	case videotask.ImageGenerationPath, videotask.AudioGenerationPath, "/v1/videos", videotask.VideoGenerationPath, "/videos", "/videos/generations":
 		return true // The video route reapplies the denial unless an owned task is replayed.
 	}
 	return false

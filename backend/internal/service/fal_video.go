@@ -6,11 +6,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/falvideo"
@@ -29,11 +32,38 @@ const (
 	falVideoMaxContentBytes = 512 << 20
 )
 
-var falVideoContentClient = &http.Client{
-	Transport:     newImageDownloadBaseTransport(imageDownloadDialControl),
-	Timeout:       2 * time.Minute,
-	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+type falContentProxyKey struct{}
+
+type falContentTransport struct{ http.RoundTripper }
+
+// Retry only the unauthenticated CDN GET before any response is streamed. Both
+// attempts share the client's deadline and repeat the same proxy and IP checks.
+func (t falContentTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := t.RoundTripper.RoundTrip(req)
+	if err == nil || resp != nil || req.Method != http.MethodGet || req.Body != nil || req.Context().Err() != nil {
+		return resp, err
+	}
+	var networkErr net.Error
+	if (errors.As(err, &networkErr) && networkErr.Timeout()) || errors.Is(err, io.EOF) ||
+		errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) {
+		return t.RoundTripper.RoundTrip(req.Clone(req.Context()))
+	}
+	return nil, err
 }
+
+// CDN requests share the guarded download transport, never the authenticated
+// Queue client. Select the original account's proxy per request so concurrent
+// downloads cannot change another account's route or leak its credentials.
+var falVideoContentClient = func() *http.Client {
+	client := newImageDownloadHTTPClient(func(req *http.Request) (*url.URL, error) {
+		proxy, _ := req.Context().Value(falContentProxyKey{}).(*url.URL)
+		return proxy, nil
+	})
+	client.Transport = falContentTransport{client.Transport}
+	client.Timeout = 2 * time.Minute
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return client
+}()
 
 type falVideoStore interface {
 	videoTaskReader
@@ -81,11 +111,31 @@ func (s *FalVideoService) Stop() {
 }
 
 func falVideoAccountModel(account *Account, model string) (string, bool) {
-	if account == nil || account.Platform != PlatformFal || account.Type != AccountTypeAPIKey || !hasFalVideoAPIKey(account.Credentials) || !explicitModelMappingClaims(*account, model) {
+	return falAccountModel(account, model, "video")
+}
+
+func falAccountModel(account *Account, model, output string) (string, bool) {
+	if account == nil || account.Platform != PlatformFal || account.Type != AccountTypeAPIKey || !hasFalVideoAPIKey(account.Credentials) || model == "" {
 		return "", false
 	}
-	upstream := strings.TrimSpace(account.GetMappedModel(model))
-	return upstream, falVideoRegisteredModel(upstream)
+	// Only exact mappings can authorize a fal endpoint. Read the target once
+	// without expanding wildcards or rebuilding the whole mapping for each ID.
+	var upstream string
+	switch mapping := account.Credentials["model_mapping"].(type) {
+	case map[string]any:
+		upstream, _ = mapping[model].(string)
+	case map[string]string:
+		upstream = mapping[model]
+	}
+	upstream = strings.TrimSpace(upstream)
+	if upstream == "" {
+		return "", false
+	}
+	if falVideoRegisteredModel(upstream) {
+		return upstream, output == "video"
+	}
+	profile, ok := account.falProfiles[upstream]
+	return upstream, ok && profile.Output == output
 }
 
 func falVideoInput(req VideoTaskRequest) (falvideo.Input, error) {
@@ -131,19 +181,31 @@ func (s *FalVideoService) Submit(ctx context.Context, req VideoTaskRequest) (vid
 	if replay, found, err := replayVideoTask(ctx, s.store, req); found || err != nil {
 		return replay, err
 	}
-	if !req.APIKey.Group.AllowVideoGeneration {
+	if req.output() == "video" && !req.APIKey.Group.AllowVideoGeneration {
 		return empty, ErrVideoGenerationDisabled
 	}
+	if req.output() == "image" && !GroupAllowsImageGeneration(req.APIKey.Group) {
+		return empty, ErrVideoTaskInvalid
+	}
 	if req.SubscriptionID != 0 || req.Subscription != nil || req.APIKey.Group.IsSubscriptionType() {
-		return empty, fmt.Errorf("%w: fal video requires a balance-billed group", ErrVideoTaskInvalid)
+		return empty, fmt.Errorf("%w: fal requires a balance-billed group", ErrVideoTaskInvalid)
 	}
 	routingModel := firstNonEmpty(req.RoutingModel, req.Model)
 	group := req.APIKey.Group
 	multiplier := group.RateMultiplier
-	if s.gateway != nil && !group.VideoRateIndependent {
+	if s.gateway != nil && !(req.output() == "video" && group.VideoRateIndependent || req.output() == "image" && group.ImageRateIndependent) {
 		multiplier = s.gateway.ResolveUserGroupRateMultiplier(ctx, req.UserID, req.GroupID, multiplier)
 	}
-	plan, release, err := s.selectAccount(ctx, req, routingModel, resolveVideoRateMultiplier(req.APIKey, multiplier))
+	switch req.output() {
+	case "video":
+		multiplier = resolveVideoRateMultiplier(req.APIKey, multiplier)
+	case "image":
+		multiplier = resolveImageRateMultiplier(req.APIKey, multiplier)
+	case "audio": // Audio uses the effective group multiplier and an explicit model rule.
+	default:
+		return empty, ErrVideoTaskInvalid
+	}
+	plan, release, err := s.selectAccount(ctx, req, routingModel, multiplier)
 	if err != nil {
 		return empty, err
 	}
@@ -157,15 +219,14 @@ func (s *FalVideoService) Submit(ctx context.Context, req VideoTaskRequest) (vid
 	task := videotask.Task{ID: videotask.NewID(), Provider: PlatformFal, Model: req.Model, Endpoint: endpoint, Resolution: input.Resolution,
 		UserID: req.UserID, APIKeyID: req.APIKeyID, GroupID: req.GroupID, AccountID: account.ID,
 		Duration: input.Duration, QuotedAmountUSD: plan.amount, IdempotencyKey: req.IdempotencyKey, Fingerprint: fingerprint,
-		ProfileVersion: profile.Version, ResultPath: strings.Join(profile.ResultPath, ".")}
+		ProfileVersion: profile.Version, ResultPath: strings.Join(profile.ResultPath, "."), MediaType: req.output()}
 	task, created, err := s.store.Create(ctx, task)
 	if err != nil {
 		return empty, ErrVideoTaskTemporarilyUnavailable
 	}
 	// Only the request that creates the task may reserve funds and POST to fal.
 	if !created {
-		original, err := videoTaskRequestFingerprint(req)
-		if err != nil || task.Fingerprint != original {
+		if task.Fingerprint != fingerprint {
 			return empty, ErrVideoTaskConflict
 		}
 		return task, videoTaskReplayError(task)
@@ -187,7 +248,7 @@ func (s *FalVideoService) Submit(ctx context.Context, req VideoTaskRequest) (vid
 	invalidateVideoTaskBalance(work, s.cache, s.keys, task.UserID)
 	requestCtx, stop := context.WithTimeout(work, falVideoHTTPTimeout)
 	client, key := s.client(account), account.GetCredential("api_key")
-	ref, err := client.SubmitJSON(requestCtx, key, endpoint, plan.payload)
+	ref, err := client.SubmitJSONWithDeployment(requestCtx, key, endpoint, profile.Deployment, plan.payload)
 	stop()
 	if err != nil {
 		var upstream *falvideo.Error
@@ -223,6 +284,11 @@ type falVideoSubmission struct {
 
 func (s *FalVideoService) selectAccount(ctx context.Context, req VideoTaskRequest, model string, multiplier float64) (falVideoSubmission, func(), error) {
 	accounts, err := s.accounts.ListSchedulableByGroupIDAndPlatform(ctx, req.GroupID, PlatformFal)
+	if err == nil {
+		// Apply the same privacy and OAuth restrictions as model discovery.
+		accounts = catalogEligibleAccounts(req.APIKey.Group, accounts)
+		accounts, err = bindFalProfiles(ctx, s.accounts, accounts, model)
+	}
 	if err != nil {
 		return falVideoSubmission{}, nil, ErrVideoTaskTemporarilyUnavailable
 	}
@@ -232,12 +298,12 @@ func (s *FalVideoService) selectAccount(ctx context.Context, req VideoTaskReques
 	// fall through to another account before any task or upstream side effect.
 	for i := range accounts {
 		account := &accounts[i]
-		upstream, ok := falVideoAccountModel(account, model)
+		upstream, ok := falAccountModel(account, model, req.output())
 		if !ok || !account.IsSchedulable() {
 			continue
 		}
 		// Resolve the request and price from the same configured endpoint.
-		profile, input, payload, err := prepareFalVideo(upstream, req)
+		profile, input, payload, err := prepareFalMedia(upstream, req, account.falProfiles)
 		if err != nil {
 			invalid = err
 			continue
@@ -317,6 +383,21 @@ func (s *FalVideoService) OpenContent(ctx context.Context, task videotask.Task, 
 	u, ok := falVideoCDN(task.ResultURL)
 	if !ok {
 		return nil, ErrVideoTaskUpstream
+	}
+	if task.AccountID > 0 {
+		// A completed result needs no API key or active model mapping. Keep
+		// existing direct downloads available even after account removal.
+		account, err := s.accounts.GetByID(ctx, task.AccountID)
+		if err != nil && !errors.Is(err, ErrAccountNotFound) {
+			return nil, ErrVideoTaskTemporarilyUnavailable
+		}
+		if account != nil && account.Proxy != nil {
+			proxy, err := url.Parse(account.Proxy.URL())
+			if err != nil {
+				return nil, ErrVideoTaskTemporarilyUnavailable
+			}
+			ctx = context.WithValue(ctx, falContentProxyKey{}, proxy)
+		}
 	}
 	req, err := http.NewRequestWithContext(WithHTTPUpstreamRedirectsDisabled(WithHTTPUpstreamPublicHostsOnly(ctx)), http.MethodGet, u.String(), nil)
 	if err != nil {
@@ -445,6 +526,11 @@ func (s *FalVideoService) advance(ctx context.Context, t videotask.Task) error {
 		if err != nil {
 			var upstream *falvideo.Error
 			if errors.As(err, &upstream) {
+				// A completed Queue job can report an unavailable downstream model.
+				// Release the reservation without submitting another paid job.
+				if upstream.StatusCode == http.StatusGatewayTimeout && upstream.Code == "downstream_service_unavailable" {
+					return finish("pending_failure", "provider_unavailable", falvideo.Result{})
+				}
 				switch upstream.StatusCode {
 				case 400, 422, 500, 504:
 					return finish("pending_failure", "generation_failed", falvideo.Result{})
@@ -457,7 +543,7 @@ func (s *FalVideoService) advance(ctx context.Context, t videotask.Task) error {
 		// Parse with the job's original contract even if the profile was removed.
 		result, err := falVideoResultAt(raw, strings.Split(t.ResultPath, "."))
 		if _, ok := falVideoCDN(result.URL); err != nil || !ok {
-			return finish("pending_failure", "invalid_video_output", falvideo.Result{})
+			return finish("pending_failure", "invalid_"+firstNonEmpty(t.MediaType, "video")+"_output", falvideo.Result{})
 		}
 		if result.Duration == 0 {
 			result.Duration = float64(t.Duration)

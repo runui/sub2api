@@ -17,6 +17,23 @@ function button(wrapper: ReturnType<typeof mount>, suffix: string) {
 }
 
 describe('GroupVideoBillingRules', () => {
+  it('requires a positive per-generation price for imported models without duration', async () => {
+    const id = 'minimax/h3-image/edit'
+    getCatalog.mockReset().mockResolvedValue([{ id, name: 'Edit', output: 'image', resolutions: ['auto'], per_generation_only: true, allow_zero_rate: false }])
+    const wrapper = mount(GroupVideoBillingRules, { props: { rules: {} } })
+    await button(wrapper, '.addModel').trigger('click')
+    await flushPromises()
+    await button(wrapper, id).trigger('click')
+    expect(wrapper.find('option[value=second]').exists()).toBe(false)
+    expect(wrapper.get('select').element.value).toBe('generation')
+    await wrapper.get('input[type=number]').setValue('0')
+    await button(wrapper, 'common.save').trigger('click')
+    expect(wrapper.emitted('update')).toBeUndefined()
+    await wrapper.get('input[type=number]').setValue('0.08')
+    await button(wrapper, 'common.save').trigger('click')
+    expect(wrapper.emitted('update')).toEqual([[{ [id]: { unit: 'generation', rates: { auto: .08 }, spec_rates: {} } }]])
+  })
+
   it('searches aliases and prefills only verified auto rates until saved', async () => {
     getCatalog.mockReset().mockResolvedValue(models)
     const wrapper = mount(GroupVideoBillingRules, { props: { rules: {} } })

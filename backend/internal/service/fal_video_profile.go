@@ -3,14 +3,12 @@ package service
 import (
 	"encoding/json"
 	"fmt"
-	"net/url"
 	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/falvideo"
-	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
 )
 
 const (
@@ -20,29 +18,32 @@ const (
 )
 
 type falVideoProfile struct {
-	Endpoint, Version, ImageField string
-	Durations                     []int
-	DefaultDuration               int
-	DurationEncoding              string
-	Resolutions, AspectRatios     []string
-	DefaultResolution             string
-	DefaultAspectRatio            string
-	MaxPromptChars                int
-	SendResolution, SendAspect    bool
-	FixedFields                   map[string]any
-	SpecPricing                   bool
-	ExcludedSpecs                 []falVideoSpec
-	MaxPromptBytes                int
-	EncodeSpec                    func(map[string]any, falVideoSpec)
-	ResultPath                    []string
+	Output, PromptField, VideoField string
+	MinPromptChars                  int
+	Endpoint, Version, ImageField   string
+	Deployment                      string
+	ImageAsArray                    bool
+	Durations                       []int
+	DefaultDuration                 int
+	DurationEncoding                string
+	Resolutions, AspectRatios       []string
+	DefaultResolution               string
+	DefaultAspectRatio              string
+	MaxPromptChars                  int
+	SendResolution, SendAspect      bool
+	FixedFields                     map[string]any
+	SpecPricing                     bool
+	ExcludedSpecs                   []falVideoSpec
+	MaxPromptBytes                  int
+	EncodeSpec                      func(map[string]any, falVideoSpec)
+	ResultPath                      []string
 }
 
 var falImagineVideoResolutions = []string{"480p", "720p", "1080p"}
 
-// Profiles are reviewed contracts, not inferred from endpoint names. Another
-// endpoint can reuse a profile only after its schema and billing are verified.
-var falVideoProfiles = func() map[string]falVideoProfile {
-	profiles := make(map[string]falVideoProfile)
+// Reviewed built-ins take precedence over imported Queue schemas.
+var falVideoProfiles = func() falVideoRegistry {
+	profiles := make(falVideoRegistry)
 	for _, base := range []string{falVideoVeo31, falVideoVeo31Fast} {
 		profile := falVideoProfile{
 			Endpoint: base, Version: "veo31-v1", Durations: []int{4, 6, 8}, DefaultDuration: 8, DurationEncoding: "seconds_suffix",
@@ -66,7 +67,18 @@ func falVideoRegisteredModel(model string) bool {
 }
 
 func prepareFalVideo(model string, req VideoTaskRequest) (falVideoProfile, falvideo.Input, json.RawMessage, error) {
+	return prepareFalMedia(model, req, nil)
+}
+
+func prepareFalMedia(model string, req VideoTaskRequest, profiles falVideoRegistry) (falVideoProfile, falvideo.Input, json.RawMessage, error) {
+	// Preserve the older global byte ceiling for reviewed video endpoints.
+	if falVideoRegisteredModel(model) && len(req.Prompt) > 32<<10 {
+		return falVideoProfile{}, falvideo.Input{}, nil, ErrVideoTaskInvalid
+	}
 	if model == falVideoUpstreamModel {
+		if req.VideoURL != "" || req.output() != "video" {
+			return falVideoProfile{}, falvideo.Input{}, nil, ErrVideoTaskInvalid
+		}
 		input, err := falVideoInput(req)
 		endpoint := falVideoTextEndpoint
 		if input.ImageURL != "" {
@@ -81,6 +93,9 @@ func prepareFalVideo(model string, req VideoTaskRequest) (falVideoProfile, falvi
 	}
 	profile, ok := falVideoProfiles[model]
 	if !ok {
+		profile, ok = profiles[model]
+	}
+	if !ok || firstNonEmpty(profile.Output, "video") != req.output() {
 		return profile, falvideo.Input{}, nil, ErrVideoTaskNotFound
 	}
 	canonical, err := validateVideoTaskInput(req)
@@ -88,17 +103,11 @@ func prepareFalVideo(model string, req VideoTaskRequest) (falVideoProfile, falvi
 	if err != nil {
 		return profile, input, nil, err
 	}
-	if (profile.ImageField != "") != (input.ImageURL != "") {
-		return profile, input, nil, fmt.Errorf("%w: image input does not match this model", ErrVideoTaskInvalid)
+	if (profile.ImageField != "") != (input.ImageURL != "") || (profile.VideoField != "") != (req.VideoURL != "") {
+		return profile, input, nil, fmt.Errorf("%w: media input does not match this model", ErrVideoTaskInvalid)
 	}
-	if input.ImageURL != "" {
-		u, _ := url.Parse(input.ImageURL) // Already parsed by shared validation.
-		if strings.ContainsAny(input.ImageURL, " \\#") || urlvalidator.IsBlockedHost(strings.TrimSuffix(u.Hostname(), ".")) {
-			return profile, input, nil, fmt.Errorf("%w: image must be a public HTTPS URL", ErrVideoTaskInvalid)
-		}
-	}
-	if profile.MaxPromptChars > 0 && utf8.RuneCountInString(input.Prompt) > profile.MaxPromptChars {
-		return profile, input, nil, fmt.Errorf("%w: prompt is too long for this model", ErrVideoTaskInvalid)
+	if chars := utf8.RuneCountInString(input.Prompt); chars < profile.MinPromptChars || profile.MaxPromptChars > 0 && chars > profile.MaxPromptChars {
+		return profile, input, nil, fmt.Errorf("%w: unsupported prompt length for this model", ErrVideoTaskInvalid)
 	}
 	if profile.MaxPromptBytes > 0 && len(input.Prompt) > profile.MaxPromptBytes {
 		return profile, input, nil, fmt.Errorf("%w: prompt is too long for this model", ErrVideoTaskInvalid)
@@ -130,7 +139,10 @@ func prepareFalVideo(model string, req VideoTaskRequest) (falVideoProfile, falvi
 	}
 	// Only send fields the endpoint understands; defaults that change the cost
 	// (such as optional audio) are pinned by its contract, not by the client.
-	payload := map[string]any{"prompt": input.Prompt}
+	payload := map[string]any{firstNonEmpty(profile.PromptField, "prompt"): input.Prompt}
+	if profile.VideoField != "" {
+		payload[profile.VideoField] = req.VideoURL
+	}
 	for key, value := range profile.FixedFields {
 		payload[key] = value
 	}
@@ -149,7 +161,12 @@ func prepareFalVideo(model string, req VideoTaskRequest) (falVideoProfile, falvi
 		payload["aspect_ratio"] = input.AspectRatio
 	}
 	if profile.ImageField != "" {
-		payload[profile.ImageField] = input.ImageURL
+		// Reference endpoints accept a list. The gateway validates and bills one image.
+		if profile.ImageAsArray {
+			payload[profile.ImageField] = []string{input.ImageURL}
+		} else {
+			payload[profile.ImageField] = input.ImageURL
+		}
 	}
 	if profile.EncodeSpec != nil {
 		profile.EncodeSpec(payload, spec)
@@ -160,6 +177,15 @@ func prepareFalVideo(model string, req VideoTaskRequest) (falVideoProfile, falvi
 
 func falVideoResultAt(body json.RawMessage, path []string) (falvideo.Result, error) {
 	for _, key := range path {
+		if key == "0" {
+			// Array outputs are priced and delivered as a single file.
+			var files []json.RawMessage
+			if json.Unmarshal(body, &files) != nil || len(files) != 1 {
+				return falvideo.Result{}, fmt.Errorf("expected one media file")
+			}
+			body = files[0]
+			continue
+		}
 		var object map[string]json.RawMessage
 		if err := json.Unmarshal(body, &object); err != nil {
 			return falvideo.Result{}, err
@@ -171,7 +197,7 @@ func falVideoResultAt(body json.RawMessage, path []string) (falvideo.Result, err
 		return result, err
 	}
 	if strings.TrimSpace(result.URL) == "" || result.Duration < 0 || result.Width < 0 || result.Height < 0 {
-		return result, fmt.Errorf("invalid video output")
+		return result, fmt.Errorf("invalid media output")
 	}
 	return result, nil
 }

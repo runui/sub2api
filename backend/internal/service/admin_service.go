@@ -46,6 +46,7 @@ type AdminService interface {
 	GetGroup(ctx context.Context, id int64) (*Group, error)
 	GetGroupModelsListCandidates(ctx context.Context, id int64, platform string) ([]string, error)
 	CreateGroup(ctx context.Context, input *CreateGroupInput) (*Group, error)
+	GetVideoPricingCatalog(ctx context.Context) ([]VideoBillingModel, error)
 	// DuplicateGroup creates an inactive independent copy of a group's configuration
 	// and account bindings while preserving each binding's priority.
 	DuplicateGroup(ctx context.Context, id int64, actorScope, operationKey string) (*Group, error)

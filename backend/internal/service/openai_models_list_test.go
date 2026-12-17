@@ -525,7 +525,7 @@ func TestPinnedOpenAIModelsListOAuthSupplementsImageModelsWhenAllowed(t *testing
 			CodexModelsManifestConfig: GroupCodexModelsManifestConfig{Enabled: true, AccountIDs: []int64{3}},
 			ModelAllowlist:            GroupModelAllowlist{Enabled: true, Models: []string{"custom-img"}},
 		}
-		video := ModelCatalogEntry{ID: "custom-img", Capabilities: &ModelCapabilities{InputModalities: []string{"video"}}}
+		video := ModelCatalogEntry{ID: "custom-img", Capabilities: &ModelCapabilities{Operations: []string{"video.generate"}, InputModalities: []string{"video"}}}
 		resp, _, err := s.FetchPinnedOpenAIModelsList(context.Background(), group, 3, "", video)
 		require.NoError(t, err)
 		ids, byID := listIDsAndMap(resp.Body)
@@ -535,6 +535,22 @@ func TestPinnedOpenAIModelsListOAuthSupplementsImageModelsWhenAllowed(t *testing
 			"input_modalities":  []any{"text", "image", "video"},
 			"output_modalities": []any{"image", "video"},
 		}, byID["custom-img"]["capabilities"])
+	})
+
+	t.Run("local image and audio are filtered in allowlist order independently of video", func(t *testing.T) {
+		group := &Group{ID: 24, Platform: PlatformOpenAI, AllowImageGeneration: true,
+			CodexModelsManifestConfig: GroupCodexModelsManifestConfig{Enabled: true, AccountIDs: []int64{2}},
+			ModelAllowlist:            GroupModelAllowlist{Enabled: true, Models: []string{"voice", "edit"}},
+		}
+		image := catalogCapabilities{image: true, inputs: catalogText | catalogImageInput}.public()
+		audio := catalogCapabilities{audio: true, inputs: catalogText}.public()
+		resp, _, err := s.FetchPinnedOpenAIModelsList(context.Background(), group, 3, "",
+			ModelCatalogEntry{ID: "edit", Capabilities: image}, ModelCatalogEntry{ID: "hidden", Capabilities: image}, ModelCatalogEntry{ID: "voice", Capabilities: audio})
+		require.NoError(t, err)
+		ids, byID := listIDsAndMap(resp.Body)
+		require.Equal(t, []string{"voice", "edit"}, ids)
+		require.Equal(t, map[string]any{"operations": []any{"audio.generate"}, "input_modalities": []any{"text"}, "output_modalities": []any{"audio"}}, byID["voice"]["capabilities"])
+		require.Equal(t, map[string]any{"operations": []any{"image.generate"}, "input_modalities": []any{"text", "image"}, "output_modalities": []any{"image"}}, byID["edit"]["capabilities"])
 	})
 
 	t.Run("api-key only pinned group keeps upstream list authoritative", func(t *testing.T) {

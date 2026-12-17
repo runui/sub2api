@@ -12,6 +12,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/antigravity"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/falmodel"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/tlsfingerprint"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
@@ -83,6 +84,9 @@ func setupModelCatalogRouter(adminSvc service.AdminService, upstream service.HTT
 	handler := NewAccountHandler(adminSvc, nil, nil, nil, nil, nil, nil, nil, accountTestSvc, nil, nil, nil, nil, nil)
 	router.POST("/api/v1/admin/accounts/:id/models/sync-upstream", handler.SyncUpstreamModels)
 	router.GET("/api/v1/admin/accounts/:id/models/catalog", handler.GetModelCatalog)
+	for _, method := range []string{http.MethodGet, http.MethodPut, http.MethodDelete} {
+		router.Handle(method, "/api/v1/admin/accounts/:id/models/fal-profile", handler.FalProfile)
+	}
 	router.POST("/api/v1/admin/accounts/models/sync-upstream-preview", handler.SyncUpstreamModelsPreview)
 	return router
 }
@@ -91,6 +95,69 @@ type modelCatalogAccountRepo struct {
 	service.AccountRepository
 	snapshot     *service.UpstreamModelCatalog
 	discardWrite bool
+}
+
+type falProfileTestRepo struct {
+	modelCatalogAccountRepo
+	profiles []falmodel.Profile
+}
+
+func (r *falProfileTestRepo) ListFalProfiles(context.Context, []string) ([]falmodel.Profile, error) {
+	return r.profiles, nil
+}
+func (r *falProfileTestRepo) SaveFalProfile(_ context.Context, p falmodel.Profile) error {
+	r.profiles = []falmodel.Profile{p}
+	return nil
+}
+func (r *falProfileTestRepo) DeleteFalProfile(_ context.Context, id string) error {
+	if len(r.profiles) > 0 && r.profiles[0].Endpoint == id {
+		r.profiles = nil
+	}
+	return nil
+}
+
+func TestAccountHandlerFalProfileLifecycle(t *testing.T) {
+	const base = "/api/v1/admin/accounts/44/models/"
+	const endpoint = "fal-ai/minimax/image-01"
+	const path = "fal-profile?endpoint_id=" + endpoint
+	const page = `{"models":[{"endpoint_id":"fal-ai/minimax/image-01","metadata":{"category":"text-to-image","status":"active"},"openapi":{
+		"paths":{
+			"/owner/app":{"post":{"requestBody":{"content":{"application/json":{"schema":{"properties":{"prompt":{"type":"string","maxLength":1500},"aspect_ratio":{"type":"string","enum":["1:1","16:9"]}}}}}}}},
+			"/owner/app/requests/{request_id}":{"get":{"responses":{"200":{"content":{"application/json":{"schema":{"properties":{"images":{"type":"array","items":{"properties":{"url":{"type":"string"}}}}}}}}}}}}
+		}
+	}}]}`
+	svc := &availableModelsAdminService{stubAdminService: newStubAdminService(), account: service.Account{ID: 44, Platform: service.PlatformFal, Type: service.AccountTypeAPIKey, Credentials: map[string]any{"api_key": "test-secret"}}}
+	upstream := &syncUpstreamHTTPUpstream{}
+	repo := &falProfileTestRepo{}
+	router := setupModelCatalogRouter(svc, upstream, repo)
+	call := func(method, suffix, body string, want int) string {
+		t.Helper()
+		upstream.resp = &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(page))}
+		req := httptest.NewRequest(method, base+suffix, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		require.Equal(t, want, w.Code, w.Body.String())
+		require.NotContains(t, w.Body.String(), "test-secret")
+		return w.Body.String()
+	}
+	require.Contains(t, call("POST", "sync-upstream", "", 200), `"can_import":true`)
+	var preview struct {
+		Data service.FalProfilePreview `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(call("GET", path, "", 200)), &preview))
+	require.NotEmpty(t, preview.Data.Version)
+	require.Nil(t, preview.Data.Saved)
+	require.Empty(t, repo.profiles)
+	call("PUT", path, `{"version":"stale","options":{"max_prompt_chars":1000,"aspect_ratios":["16:9"]}}`, 400)
+	call("PUT", path, `{"version":"`+preview.Data.Version+`","options":{"max_prompt_chars":1000,"aspect_ratios":["16:9"]}}`, 200)
+	require.Contains(t, call("GET", path, "", 200), `"saved":{"aspect_ratios":["16:9"],"max_prompt_chars":1000}`)
+	require.Contains(t, call("GET", "catalog", "", 200), `"models":["`+endpoint+`"]`)
+	require.NotContains(t, svc.account.Credentials, "model_mapping")
+	call("DELETE", "fal-profile?endpoint_id=fal-ai/veo3.1", "", 400)
+	call("DELETE", path, "", 200)
+	require.Empty(t, repo.profiles)
+	require.Contains(t, call("GET", "catalog", "", 200), `"models":[]`)
 }
 
 func (r *modelCatalogAccountRepo) SaveAccountModelCatalogSnapshot(_ context.Context, _ *service.Account, _ string, startedAt time.Time, catalog *service.UpstreamModelCatalog) error {

@@ -11,9 +11,11 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/videotask"
+	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
 	"go.uber.org/zap"
 )
 
@@ -31,6 +33,7 @@ var (
 )
 
 type VideoTaskRequest struct {
+	MediaType, VideoURL                                              string
 	UserID, APIKeyID, GroupID, SubscriptionID                        int64
 	Model, Prompt, ImageURL, Resolution, AspectRatio, IdempotencyKey string
 	RoutingModel                                                     string
@@ -38,6 +41,8 @@ type VideoTaskRequest struct {
 	APIKey                                                           *APIKey
 	Subscription                                                     *UserSubscription
 }
+
+func (req VideoTaskRequest) output() string { return firstNonEmpty(req.MediaType, "video") }
 
 type VideoTaskBilling interface {
 	Reserve(context.Context, videotask.Task) error
@@ -106,13 +111,18 @@ func (s *VideoTaskService) Get(ctx context.Context, id string, userID, keyID, gr
 
 func validateVideoTaskInput(req VideoTaskRequest) (videoTaskInput, error) {
 	input := videoTaskInput{Prompt: req.Prompt, ImageURL: req.ImageURL, Duration: req.Duration, Resolution: req.Resolution, AspectRatio: req.AspectRatio}
-	if strings.TrimSpace(input.Prompt) == "" || len(input.Prompt) > 32<<10 || len(req.IdempotencyKey) > 128 || strings.ContainsAny(req.IdempotencyKey, "\r\n\x00") {
+	// Schema limits are character counts. A Chinese prompt can span several
+	// bytes per character even though it fits the provider's maxLength.
+	if strings.TrimSpace(input.Prompt) == "" || utf8.RuneCountInString(input.Prompt) > 32768 || len(req.IdempotencyKey) > 128 || strings.ContainsAny(req.IdempotencyKey, "\r\n\x00") {
 		return input, fmt.Errorf("%w: invalid prompt or Idempotency-Key", ErrVideoTaskInvalid)
 	}
-	if input.ImageURL != "" {
-		u, err := url.Parse(input.ImageURL)
-		if err != nil || len(input.ImageURL) > 8192 || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Fragment != "" || (u.Port() != "" && u.Port() != "443") {
-			return input, fmt.Errorf("%w: image must be an HTTPS URL", ErrVideoTaskInvalid)
+	for _, raw := range []string{input.ImageURL, req.VideoURL} {
+		if raw == "" {
+			continue
+		}
+		u, err := url.Parse(raw)
+		if err != nil || len(raw) > 8192 || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || strings.ContainsAny(raw, " \\#") || (u.Port() != "" && u.Port() != "443") || urlvalidator.IsBlockedHost(strings.TrimSuffix(u.Hostname(), ".")) {
+			return input, fmt.Errorf("%w: media must be a public HTTPS URL", ErrVideoTaskInvalid)
 		}
 	}
 	return input, nil
@@ -140,6 +150,12 @@ func replayVideoTask(ctx context.Context, store videoTaskReader, req VideoTaskRe
 func videoTaskRequestFingerprint(req VideoTaskRequest) (string, error) {
 	// Hash the original inputs, not defaults from a mutable profile.
 	input, err := validateVideoTaskInput(req)
+	// Keep historical video fingerprints stable, while preventing cross-media
+	// replay and reuse of a key with a different editing source.
+	if req.output() != "video" || req.VideoURL != "" {
+		payload, _ := json.Marshal([]string{req.output(), req.Model, req.VideoURL, videoTaskFingerprint(req.Model, input)})
+		return fmt.Sprintf("v2:%x", sha256.Sum256(payload)), err
+	}
 	return videoTaskFingerprint(req.Model, input), err
 }
 
@@ -168,17 +184,7 @@ func settleVideoTask(ctx context.Context, billing VideoTaskBilling, usage UsageL
 	if !success {
 		return nil
 	}
-	cost := t.QuotedAmountUSD
-	mode, media, path := string(BillingModeVideo), "video", "/v1/videos/generations"
-	log := &UsageLog{UserID: t.UserID, APIKeyID: t.APIKeyID, AccountID: t.AccountID, GroupID: &t.GroupID,
-		RequestID: t.ID, Model: t.Model, RequestedModel: t.Model, UpstreamModel: &t.Endpoint, InboundEndpoint: &path,
-		UpstreamEndpoint: &t.Endpoint, TotalCost: cost, ActualCost: cost, RateMultiplier: 1, BillingType: BillingTypeBalance,
-		BillingMode: &mode, MediaType: &media, VideoCount: 1, VideoResolution: &t.Resolution, VideoDurationSeconds: &t.Duration,
-		CreatedAt: t.CreatedAt}
-	if upstreamID != "" {
-		log.UpstreamRequestID = &upstreamID
-	}
-	_, err := usage.Create(ctx, log)
+	_, err := usage.Create(ctx, NewMediaTaskUsageLog(t, upstreamID))
 	var sqlState interface{ SQLState() string }
 	if errors.As(err, &sqlState) && sqlState.SQLState() == "23503" {
 		// A hard-deleted account or key can prevent recording usage after capture.
@@ -187,6 +193,56 @@ func settleVideoTask(ctx context.Context, billing VideoTaskBilling, usage UsageL
 		return nil
 	}
 	return err
+}
+
+// NewMediaTaskUsageLog uses the settled task snapshot. Size metadata describes
+// the output for reporting and cannot change the amount reserved at submission.
+func NewMediaTaskUsageLog(t videotask.Task, upstreamID string) *UsageLog {
+	cost := t.QuotedAmountUSD
+	// The task retains the complete routing and price snapshot. usage_logs has
+	// narrower columns, so a long fal ID must not strand a captured task in
+	// pending_success while the worker retries the same insert.
+	model, upstream := trimRunes(t.Model, 100), trimRunes(t.Endpoint, 100)
+	endpoint := trimRunes(t.Endpoint, 128)
+	media := firstNonEmpty(t.MediaType, "video")
+	var mode, path string
+	log := &UsageLog{UserID: t.UserID, APIKeyID: t.APIKeyID, AccountID: t.AccountID, GroupID: &t.GroupID,
+		RequestID: t.ID, Model: model, RequestedModel: model, UpstreamModel: &upstream, InboundEndpoint: &path,
+		UpstreamEndpoint: &endpoint, TotalCost: cost, ActualCost: cost, RateMultiplier: 1, BillingType: BillingTypeBalance,
+		BillingMode: &mode, MediaType: &media, CreatedAt: t.CreatedAt}
+	switch media {
+	case "image":
+		mode, path = string(BillingModeImage), videotask.ImageGenerationPath
+		// usage_logs requires a canonical tier for every generated image, even
+		// when fal offers no resolution selector or omits file dimensions.
+		var dimensions []string
+		if t.Width > 0 && t.Height > 0 {
+			dimensions = []string{fmt.Sprintf("%dx%d", t.Width, t.Height)}
+		}
+		size := ResolveImageBillingSize(t.Resolution, dimensions)
+		log.ImageCount, log.ImageOutputCost = 1, cost
+		log.ImageSize, log.ImageSizeSource = &size.BillingSize, &size.Source
+		log.ImageInputSize = optionalTrimmedStringPtr(size.InputSize)
+		log.ImageOutputSize = optionalTrimmedStringPtr(size.OutputSize)
+		log.ImageSizeBreakdown = size.Breakdown
+		log.BillingTier = optionalTrimmedStringPtr(falVideoResolutionPriceKey(t.Resolution))
+	case "audio":
+		mode, path = string(BillingModePerRequest), videotask.AudioGenerationPath
+	default:
+		mode, path = string(BillingModeVideo), videotask.VideoGenerationPath
+		log.VideoCount, log.VideoDurationSeconds = 1, &t.Duration
+		// Preserve long provider enums outside the 10-character legacy column.
+		if utf8.RuneCountInString(t.Resolution) > 10 {
+			log.BillingTier = &t.Resolution
+		} else {
+			log.VideoResolution = &t.Resolution
+		}
+	}
+	if upstreamID != "" {
+		upstreamID = trimRunes(upstreamID, maxUsageUpstreamRequestIDLen)
+		log.UpstreamRequestID = &upstreamID
+	}
+	return log
 }
 
 func invalidateVideoTaskBalance(ctx context.Context, cache *BillingCacheService, keys *APIKeyService, userID int64) {

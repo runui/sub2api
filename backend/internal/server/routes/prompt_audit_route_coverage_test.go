@@ -42,6 +42,8 @@ func TestEveryGatewayPOSTRouteIsClassifiedForPromptAuditCoverage(t *testing.T) {
 		"/images/generations/async": {"image_task_handler.go"},
 		"/images/edits/async":       {"image_task_handler.go"},
 		"/images/batches":           {"batch_image_handler.go"},
+		"/media/image/generations":  {"video_task.go"},
+		"/media/audio/generations":  {"video_task.go"},
 		"/videos":                   {"grok_media.go", "video_task.go"},
 		"/videos/generations":       {"grok_media.go", "video_task.go"},
 		"/videos/edits":             {"grok_media.go"},

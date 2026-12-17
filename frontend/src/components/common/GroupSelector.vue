@@ -101,7 +101,8 @@ const filteredGroups = computed(() => {
         (g) => g.platform === 'antigravity' || g.platform === 'anthropic' || g.platform === 'gemini' || g.platform === 'composite'
       )
     } else if (props.platform === 'fal') {
-      result = result.filter((g) => g.subscription_type === 'standard' && g.allow_image_generation)
+      // fal 账号可先绑定再设置媒体权限和费率。纯视频或音频分组无需开启生图。
+      result = result.filter((g) => g.subscription_type === 'standard')
     } else {
       // 默认：只能选择同 platform 的分组；composite 分组可接收任意具体平台账号
       result = result.filter((g) => g.platform === props.platform || g.platform === 'composite')

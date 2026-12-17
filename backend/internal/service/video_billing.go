@@ -3,6 +3,7 @@ package service
 import (
 	"errors"
 	"log/slog"
+	"slices"
 	"sort"
 	"strings"
 
@@ -63,8 +64,23 @@ func CanonicalGrokImagineVideoPriceFamily(model string) string {
 	}
 }
 
+// Only accept additional tiers such as 512p, 768p and 2k for the fal profiles
+// that expose them. They must never be normalized to Grok's fallback 480p tier.
+func videoModelPriceTier(model, resolution string) (string, bool) {
+	if profile, ok := falVideoProfiles[model]; ok && !profile.SpecPricing {
+		key := strings.ToLower(strings.TrimSpace(resolution))
+		if key == "auto" && len(profile.Resolutions) == 1 && profile.Resolutions[0] == "" {
+			return key, true
+		}
+		if key != "" && slices.Contains(profile.Resolutions, key) {
+			return key, true
+		}
+	}
+	return LookupVideoBillingResolution(resolution)
+}
+
 // NormalizeVideoModelPrices cleans the per-second map. Grok aliases collapse
-// to price families; fal endpoints keep their own keys and may use 4k or auto.
+// to price families; fal endpoints keep their own keys and resolution tiers.
 //
 // Model keys are walked in sorted order rather than in Go map order: several
 // aliases can canonicalize onto the same family, and an unordered walk would
@@ -113,15 +129,7 @@ func NormalizeVideoModelPrices(in map[string]map[string]float64) map[string]map[
 			if price < 0 {
 				continue
 			}
-			tier, ok := LookupVideoBillingResolution(tierKey)
-			if profile, registered := falVideoProfiles[family]; registered && !profile.SpecPricing && strings.EqualFold(strings.TrimSpace(tierKey), "auto") && len(profile.Resolutions) == 1 && profile.Resolutions[0] == "" {
-				tier, ok = "auto", true
-			}
-			if !ok && strings.EqualFold(strings.TrimSpace(tierKey), "4k") {
-				if _, isFalEndpoint := falVideoProfiles[family]; isFalEndpoint {
-					tier, ok = "4k", true
-				}
-			}
+			tier, ok := videoModelPriceTier(family, tierKey)
 			if !ok {
 				slog.Warn("video_model_prices_unknown_resolution_dropped",
 					"model_key", modelKey,
@@ -165,7 +173,13 @@ func LookupVideoModelPrice(prices map[string]map[string]float64, model, resoluti
 	if !ok || len(tierPrices) == 0 {
 		return nil
 	}
-	tier := NormalizeVideoBillingResolutionOrDefault(resolution)
+	tier, ok := videoModelPriceTier(family, resolution)
+	if !ok {
+		if _, registered := falVideoProfiles[family]; registered {
+			return nil
+		}
+		tier = VideoBillingResolution480P
+	}
 	if price, ok := tierPrices[tier]; ok {
 		p := price
 		return &p

@@ -105,11 +105,23 @@ func (g *Group) EffectiveVideoBillingRules() (domain.VideoModelBillingRules, []s
 }
 
 func validateVideoBillingRules(rules, previous domain.VideoModelBillingRules) error {
-	if rules == nil {
+	return validateMediaRates(rules, previous, VideoBillingCatalog())
+}
+
+func (s *adminServiceImpl) validateMediaBillingRules(ctx context.Context, rules, previous domain.VideoModelBillingRules) error {
+	if len(rules) == 0 {
 		return nil
 	}
+	models, err := s.GetVideoPricingCatalog(ctx)
+	if err != nil {
+		return err
+	}
+	return validateMediaRates(rules, previous, models)
+}
+
+func validateMediaRates(rules, previous domain.VideoModelBillingRules, models []VideoBillingModel) error {
 	catalog := make(map[string]VideoBillingModel)
-	for _, model := range VideoBillingCatalog() {
+	for _, model := range models {
 		catalog[model.ID] = model
 	}
 	for id, rule := range rules {
@@ -120,7 +132,7 @@ func validateVideoBillingRules(rules, previous domain.VideoModelBillingRules) er
 			continue
 		}
 		model, ok := catalog[id]
-		if !ok || (rule.Unit != domain.VideoBillingPerSecond && rule.Unit != domain.VideoBillingPerGeneration) || len(rule.Rates)+len(rule.SpecRates) == 0 {
+		if !ok || (rule.Unit != domain.VideoBillingPerSecond && rule.Unit != domain.VideoBillingPerGeneration) || model.PerGenerationOnly && rule.Unit != domain.VideoBillingPerGeneration || len(rule.Rates)+len(rule.SpecRates) == 0 {
 			return invalidVideoBillingRule(id, "unknown model, invalid unit, or no rates")
 		}
 		for key, price := range rule.Rates {

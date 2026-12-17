@@ -23,13 +23,13 @@ func (h *GatewayHandler) pinnedOpenAIModels(c *gin.Context, group *service.Group
 	if c.Param("model") != "" {
 		etag = "" // A collection ETag cannot validate a single-model representation.
 	}
-	var videos []service.ModelCatalogEntry
+	var media []service.ModelCatalogEntry
 	if h.gatewayService != nil {
-		// Discovery can still serve its upstream entries if local video lookup fails.
-		videos, _ = h.gatewayService.GroupVideoModels(c.Request.Context(), group)
+		// Discovery can still serve its upstream entries if local media lookup fails.
+		media, _ = h.gatewayService.GroupMediaModels(c.Request.Context(), group)
 	}
 	response, account, err := h.openAIGatewayService.FetchPinnedOpenAIModelsList(
-		c.Request.Context(), group, h.maxAccountSwitches, etag, videos...,
+		c.Request.Context(), group, h.maxAccountSwitches, etag, media...,
 	)
 	if c.Request.Context().Err() != nil {
 		return

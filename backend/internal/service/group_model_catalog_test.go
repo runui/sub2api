@@ -139,6 +139,7 @@ func TestGroupModelCatalogVideoInputsFollowProfilesAndSeedanceGate(t *testing.T)
 	accounts := []Account{
 		{Platform: PlatformFal, Type: AccountTypeAPIKey, Credentials: map[string]any{"api_key": "test", "model_mapping": map[string]any{
 			"veo-text": falVideoVeo31, "veo-image": falVideoVeo31 + "/image-to-video", "imagine": falVideoUpstreamModel,
+			"minimax/h3/text-to-video": "minimax/h3/text-to-video", "hailuo-image": "fal-ai/minimax/hailuo-2.3/standard/image-to-video",
 		}}},
 		{Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Credentials: map[string]any{
 			"api_key": "test", "base_url": "https://ark.example.com/api/v3",
@@ -148,6 +149,7 @@ func TestGroupModelCatalogVideoInputsFollowProfilesAndSeedanceGate(t *testing.T)
 	catalog := buildGroupModelCatalog(group, group.Platform, accounts, nil, newCatalogCapabilityResolver(context.Background(), nil))
 	for id, inputs := range map[string][]string{
 		"veo-text": {"text"}, "veo-image": {"text", "image"}, "imagine": {"text", "image"}, "video": {"text", "image"},
+		"minimax/h3/text-to-video": {"text"}, "hailuo-image": {"text", "image"},
 	} {
 		require.Equal(t, &ModelCapabilities{
 			Operations: []string{"video.generate"}, InputModalities: inputs, OutputModalities: []string{"video"},

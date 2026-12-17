@@ -74,6 +74,7 @@ type UpstreamModelCapability struct {
 	Source           string   `json:"source"`
 	Ready            bool     `json:"ready"`
 	RequiresPrice    bool     `json:"requires_price,omitempty"`
+	CanImport        bool     `json:"can_import,omitempty"`
 	Reason           string   `json:"reason,omitempty"`
 }
 
@@ -270,7 +271,7 @@ func (s *AccountTestService) SyncUpstreamModelCatalog(ctx context.Context, accou
 		if err != nil {
 			return nil, err
 		}
-		return projectFalModelCatalog(catalog), nil
+		return s.projectFalCatalog(ctx, catalog)
 	}
 	fetched, err := s.fetchUpstreamModelListWithObservation(ctx, account)
 	var (
@@ -888,7 +889,11 @@ func (s *AccountTestService) fetchUpstreamModelListRequest(ctx context.Context, 
 		if err != nil {
 			return nil, nil, nil, err
 		}
-		return projectFalModelCatalog(catalog).Models, nil, nil, nil
+		projected, err := s.projectFalCatalog(ctx, catalog)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		return projected.Models, nil, nil, nil
 	}
 
 	if account.IsGemini() && account.IsVertexServiceAccount() {

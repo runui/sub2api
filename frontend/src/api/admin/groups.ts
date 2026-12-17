@@ -88,6 +88,8 @@ export async function getByPlatform(platform: GroupPlatform): Promise<AdminGroup
 }
 
 export interface VideoBillingModel {
+  output?: 'video' | 'image' | 'audio'
+  per_generation_only?: boolean
   id: string
   name: string
   aliases?: string[]
