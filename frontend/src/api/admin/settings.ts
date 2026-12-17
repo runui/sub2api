@@ -1119,6 +1119,26 @@ export async function updateSettings(
   return data;
 }
 
+// 验证码登录由独立接口管理，与注册邮箱验证 email_verify_enabled 相互独立。
+export interface EmailOTPSettings {
+  enabled: boolean;
+}
+
+export async function getEmailOTPSettings(): Promise<EmailOTPSettings> {
+  const { data } = await apiClient.get<EmailOTPSettings>("/admin/settings/email-otp");
+  return data;
+}
+
+export async function updateEmailOTPSettings(
+  settings: EmailOTPSettings,
+): Promise<EmailOTPSettings> {
+  const { data } = await apiClient.put<EmailOTPSettings>(
+    "/admin/settings/email-otp",
+    settings,
+  );
+  return data;
+}
+
 /**
  * Test SMTP connection request
  */
@@ -1641,6 +1661,8 @@ export async function resetWebSearchUsage(payload: {
 export const settingsAPI = {
   getSettings,
   updateSettings,
+  getEmailOTPSettings,
+  updateEmailOTPSettings,
   testSmtpConnection,
   sendTestEmail,
   getEmailTemplates,

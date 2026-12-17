@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { defineComponent, h } from "vue";
-import { flushPromises, mount } from "@vue/test-utils";
+import { flushPromises, mount, RouterLinkStub } from "@vue/test-utils";
 
 import enCommon from "@/i18n/locales/en/common";
 import enSettings from "@/i18n/locales/en/admin/settings";
@@ -12,6 +12,8 @@ import SettingsView from "../SettingsView.vue";
 const {
   getSettings,
   updateSettings,
+  getEmailOTPSettings,
+  updateEmailOTPSettings,
   getWebSearchEmulationConfig,
   updateWebSearchEmulationConfig,
   getAdminApiKey,
@@ -40,6 +42,8 @@ const {
 } = vi.hoisted(() => ({
   getSettings: vi.fn(),
   updateSettings: vi.fn(),
+  getEmailOTPSettings: vi.fn().mockResolvedValue({ enabled: false }),
+  updateEmailOTPSettings: vi.fn(),
   getWebSearchEmulationConfig: vi.fn(),
   updateWebSearchEmulationConfig: vi.fn(),
   getAdminApiKey: vi.fn(),
@@ -87,6 +91,8 @@ vi.mock("@/api", () => ({
     settings: {
       getSettings,
       updateSettings,
+      getEmailOTPSettings,
+      updateEmailOTPSettings,
       getWebSearchEmulationConfig,
       updateWebSearchEmulationConfig,
       getAdminApiKey,
@@ -121,6 +127,11 @@ vi.mock("@/api", () => ({
   },
 }));
 
+vi.mock("@/api/admin/affiliates", () => {
+  const affiliatesAPI = { listUsers: vi.fn().mockResolvedValue({ items: [], total: 0 }) };
+  return { affiliatesAPI, default: affiliatesAPI };
+});
+
 vi.mock("@/stores", () => ({
   useAppStore: () => ({
     showError,
@@ -143,7 +154,8 @@ vi.mock("@/composables/useClipboard", () => ({
   }),
 }));
 
-vi.mock("@/utils/apiError", () => ({
+vi.mock("@/utils/apiError", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/utils/apiError")>()),
   extractApiErrorMessage: () => "error",
 }));
 
@@ -554,7 +566,9 @@ function mountView() {
     global: {
       stubs: {
         AppLayout: AppLayoutStub,
+        RouterLink: RouterLinkStub,
         AdminAccessKeysSettings: true,
+        EmailTemplateEditor: true,
         Select: SelectStub,
         Toggle: ToggleStub,
         Icon: true,
@@ -1443,6 +1457,9 @@ describe("admin SettingsView payment visible method controls", () => {
       global: {
         stubs: {
           AppLayout: AppLayoutStub,
+          RouterLink: RouterLinkStub,
+          AdminAccessKeysSettings: true,
+          EmailTemplateEditor: true,
           Select: SelectStub,
           Toggle: ToggleStub,
           Icon: true,
@@ -1789,6 +1806,9 @@ describe("admin SettingsView payment visible method controls", () => {
       global: {
         stubs: {
           AppLayout: AppLayoutStub,
+          RouterLink: RouterLinkStub,
+          AdminAccessKeysSettings: true,
+          EmailTemplateEditor: true,
           Select: SelectStub,
           Toggle: ToggleStub,
           Icon: true,
@@ -1815,10 +1835,12 @@ describe("admin SettingsView payment visible method controls", () => {
   });
 });
 
-describe("admin SettingsView wechat connect controls", () => {
+describe("admin SettingsView email sign-in and WeChat Connect controls", () => {
   beforeEach(() => {
     getSettings.mockReset();
     updateSettings.mockReset();
+    getEmailOTPSettings.mockReset().mockResolvedValue({ enabled: false });
+    updateEmailOTPSettings.mockReset().mockImplementation(async (payload) => payload);
     getWebSearchEmulationConfig.mockReset();
     updateWebSearchEmulationConfig.mockReset();
     getAdminApiKey.mockReset();
@@ -1935,6 +1957,114 @@ describe("admin SettingsView wechat connect controls", () => {
           .element as HTMLInputElement
       ).value,
     ).toBe("/auth/wechat/callback");
+  });
+
+  it("saves SMTP before enabling email codes, independently of registration verification", async () => {
+    const wrapper = mountView();
+    await flushPromises();
+    await openSecurityTab(wrapper);
+
+    const toggle = wrapper.get<HTMLInputElement>('[data-testid="email-otp-toggle"]');
+    const card = toggle.element.closest(".card");
+    expect(card?.textContent).toContain("GitHub");
+    expect(card?.textContent).toContain("Google");
+    expect(toggle.element.checked).toBe(false);
+    await toggle.setValue(true);
+    await wrapper.get('[data-testid="email-otp-smtp-link"]').trigger("click");
+    expect(wrapper.get("#settings-tab-email").attributes("aria-selected")).toBe("true");
+    const host = wrapper.get('input[placeholder="admin.settings.smtp.hostPlaceholder"]');
+    expect(host.isVisible()).toBe(true);
+    await host.setValue("smtp.example.com");
+    await wrapper
+      .get('input[placeholder="admin.settings.smtp.fromEmailPlaceholder"]')
+      .setValue("from@example.com");
+    expect(updateEmailOTPSettings).not.toHaveBeenCalled();
+
+    let finishSave!: (settings: typeof baseSettingsResponse) => void;
+    updateSettings.mockReturnValueOnce(new Promise((resolve) => {
+      finishSave = resolve;
+    }));
+    await wrapper.get("form").trigger("submit");
+    await flushPromises();
+    expect(updateSettings).toHaveBeenCalledWith(expect.objectContaining({
+      smtp_host: "smtp.example.com",
+      smtp_from_email: "from@example.com",
+      email_verify_enabled: false,
+    }));
+    expect(updateEmailOTPSettings).not.toHaveBeenCalled();
+    expect(toggle.element.disabled).toBe(true);
+    finishSave({ ...baseSettingsResponse, ...updateSettings.mock.calls[0][0] });
+    await flushPromises();
+    expect(updateEmailOTPSettings).toHaveBeenCalledWith({ enabled: true });
+    expect(showSuccess).toHaveBeenCalledWith("admin.settings.settingsSaved");
+
+    await wrapper.get("form").trigger("submit");
+    await flushPromises();
+    expect(updateEmailOTPSettings).toHaveBeenCalledTimes(1);
+  });
+
+  it("loads an enabled login switch and allows disabling it with registration closed", async () => {
+    getSettings.mockResolvedValueOnce({ ...baseSettingsResponse, registration_enabled: false });
+    getEmailOTPSettings.mockResolvedValueOnce({ enabled: true });
+    const wrapper = mountView();
+    await flushPromises();
+    const toggle = wrapper.get<HTMLInputElement>('[data-testid="email-otp-toggle"]');
+    expect(toggle.element.checked).toBe(true);
+    await toggle.setValue(false);
+    await wrapper.get("form").trigger("submit");
+    await flushPromises();
+    expect(updateEmailOTPSettings).toHaveBeenCalledWith({ enabled: false });
+    expect(toggle.element.checked).toBe(false);
+  });
+
+  it("keeps a failed email code read isolated and retries without overwriting it", async () => {
+    getEmailOTPSettings
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce({ enabled: true });
+    const wrapper = mountView();
+    await flushPromises();
+    const toggle = wrapper.get<HTMLInputElement>('[data-testid="email-otp-toggle"]');
+    expect(toggle.element.disabled).toBe(true);
+    await wrapper.get("form").trigger("submit");
+    await flushPromises();
+    expect(updateSettings).toHaveBeenCalledTimes(1);
+    expect(updateEmailOTPSettings).not.toHaveBeenCalled();
+    await wrapper.get('[data-testid="email-otp-retry"]').trigger("click");
+    await flushPromises();
+    expect(toggle.element.checked).toBe(true);
+    expect(toggle.element.disabled).toBe(false);
+  });
+
+  it("reports missing SMTP, restores the saved switch and skips the success message", async () => {
+    updateEmailOTPSettings.mockRejectedValueOnce({ reason: "EMAIL_OTP_SMTP_REQUIRED" });
+    const wrapper = mountView();
+    await flushPromises();
+    const toggle = wrapper.get<HTMLInputElement>('[data-testid="email-otp-toggle"]');
+    await toggle.setValue(true);
+    await wrapper.get("form").trigger("submit");
+    await flushPromises();
+    expect(showError).toHaveBeenCalledWith("admin.settings.emailSignIn.smtpRequired");
+    expect(showSuccess).not.toHaveBeenCalled();
+    expect(toggle.element.checked).toBe(false);
+    expect(fetchPublicSettings).toHaveBeenCalledWith(true);
+  });
+
+  it("reconciles a timed-out change with the server before the next save", async () => {
+    getEmailOTPSettings
+      .mockResolvedValueOnce({ enabled: true })
+      .mockResolvedValueOnce({ enabled: false });
+    updateEmailOTPSettings.mockRejectedValueOnce(new Error("timeout"));
+    const wrapper = mountView();
+    await flushPromises();
+    const toggle = wrapper.get<HTMLInputElement>('[data-testid="email-otp-toggle"]');
+    await toggle.setValue(false);
+    await wrapper.get("form").trigger("submit");
+    await flushPromises();
+    expect(showError).toHaveBeenCalledWith("admin.settings.emailSignIn.saveFailed");
+    expect(toggle.element.checked).toBe(false);
+    await wrapper.get("form").trigger("submit");
+    await flushPromises();
+    expect(updateEmailOTPSettings).toHaveBeenCalledTimes(1);
   });
 
   it("links GitHub OAuth Apps guide to GitHub developer settings", async () => {

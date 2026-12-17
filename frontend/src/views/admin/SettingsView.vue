@@ -2519,21 +2519,16 @@
             </div>
           </div>
 
-          <!-- GitHub / Google 邮箱快捷登录 -->
+          <!-- 邮箱快捷登录 -->
           <div class="card">
             <div
               class="border-b border-gray-100 px-6 py-4 dark:border-dark-700"
             >
               <h2 class="text-lg font-semibold text-gray-900 dark:text-white">
-                {{ localText("邮箱快捷登录", "Email OAuth Sign-in") }}
+                {{ t("admin.settings.emailSignIn.title") }}
               </h2>
               <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
-                {{
-                  localText(
-                    "开启 GitHub 或 Google 邮箱授权登录后，系统会读取已验证邮箱，存在则直接登录，不存在则自动注册。",
-                    "After GitHub or Google email OAuth is enabled, the system reads a verified email, signs in matching users, and auto-registers missing users.",
-                  )
-                }}
+                {{ t("admin.settings.emailSignIn.description") }}
               </p>
             </div>
             <div class="space-y-6 p-6">
@@ -2740,6 +2735,58 @@
                       />
                     </div>
                   </div>
+                </div>
+              </div>
+
+              <div class="rounded-lg border border-gray-200 p-4 dark:border-dark-700">
+                <div class="flex items-start justify-between gap-4">
+                  <div>
+                    <h3 id="email-otp-title" class="font-medium text-gray-900 dark:text-white">
+                      {{ t("admin.settings.emailSignIn.otpTitle") }}
+                    </h3>
+                    <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
+                      {{ t("admin.settings.emailSignIn.otpHint") }}
+                      <button
+                        type="button"
+                        class="font-medium text-primary-600 hover:underline dark:text-primary-400"
+                        data-testid="email-otp-smtp-link"
+                        @click="openEmailSettings"
+                      >
+                        {{ t("admin.settings.emailSignIn.openEmailSettings") }}
+                      </button>
+                    </p>
+                    <p
+                      v-if="form.backend_mode_enabled"
+                      class="mt-2 text-sm text-amber-600 dark:text-amber-400"
+                    >
+                      {{ t("admin.settings.emailSignIn.backendModeHint") }}
+                    </p>
+                    <p v-if="emailOTP.loading" role="status" class="mt-2 text-sm text-gray-500">
+                      {{ t("common.loading") }}
+                    </p>
+                    <p
+                      v-else-if="emailOTP.savedEnabled === null"
+                      role="alert"
+                      class="mt-2 text-sm text-red-600 dark:text-red-400"
+                    >
+                      {{ t("admin.settings.emailSignIn.loadFailed") }}
+                      <button
+                        type="button"
+                        class="font-medium underline"
+                        data-testid="email-otp-retry"
+                        @click="loadEmailOTPSettings"
+                      >
+                        {{ t("common.tryAgain") }}
+                      </button>
+                    </p>
+                  </div>
+                  <Toggle
+                    v-model="emailOTP.enabled"
+                    aria-labelledby="email-otp-title"
+                    data-testid="email-otp-toggle"
+                    :disabled="emailOTP.loading || emailOTP.savedEnabled === null || saving || loadFailed"
+                    class="disabled:cursor-not-allowed disabled:opacity-50"
+                  />
                 </div>
               </div>
             </div>
@@ -8442,29 +8489,8 @@
         </div>
 
         <div v-show="activeTab === 'email'" class="space-y-6">
-          <!-- Email disabled hint - show when email_verify_enabled is off -->
-          <div v-if="!form.email_verify_enabled" class="card">
-            <div class="p-6">
-              <div class="flex items-start gap-3">
-                <Icon
-                  name="mail"
-                  size="md"
-                  class="mt-0.5 flex-shrink-0 text-gray-400 dark:text-gray-500"
-                />
-                <div>
-                  <h3 class="font-medium text-gray-900 dark:text-white">
-                    {{ t("admin.settings.emailTabDisabledTitle") }}
-                  </h3>
-                  <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
-                    {{ t("admin.settings.emailTabDisabledHint") }}
-                  </p>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <!-- SMTP Settings - Only show when email verification is enabled -->
-          <div v-if="form.email_verify_enabled" class="card">
+          <!-- SMTP 也用于验证码登录和通知，可在开启注册邮箱验证前独立配置和测试。 -->
+          <div ref="smtpSettings" class="card scroll-mt-36">
             <div
               class="flex items-center justify-between border-b border-gray-100 px-6 py-4 dark:border-dark-700"
             >
@@ -8626,8 +8652,8 @@
             </div>
           </div>
 
-          <!-- Send Test Email - Only show when email verification is enabled -->
-          <div v-if="form.email_verify_enabled" class="card">
+          <!-- Send Test Email -->
+          <div class="card">
             <div
               class="border-b border-gray-100 px-6 py-4 dark:border-dark-700"
             >
@@ -8941,7 +8967,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, computed, onMounted, watch } from "vue";
+import { ref, reactive, computed, nextTick, onMounted, watch } from "vue";
 import { listPlatformIds } from "@/constants/platformCatalog";
 import { useI18n } from "vue-i18n";
 import { adminAPI } from "@/api";
@@ -8961,6 +8987,7 @@ import {
 import type {
   AuthSourceDefaultsState,
   AuthSourceType,
+  EmailOTPSettings,
   SystemSettings,
   UpdateSettingsRequest,
   DefaultSubscriptionSetting,
@@ -9018,7 +9045,7 @@ import {
 import AdminAccessKeysSettings from "@/components/admin/settings/AdminAccessKeysSettings.vue";
 import TotpStepUpDialog from "@/components/auth/TotpStepUpDialog.vue";
 import { affiliatesAPI, type AffiliateAdminEntry, type SimpleUser as AffiliateSimpleUser } from "@/api/admin/affiliates";
-import { extractApiErrorMessage, extractI18nErrorMessage } from "@/utils/apiError";
+import { extractApiErrorCode, extractApiErrorMessage, extractI18nErrorMessage } from "@/utils/apiError";
 import { formatBalanceRechargeMultiplier } from "@/utils/rechargeBonus";
 import { useAppStore } from "@/stores";
 import { useAdminSettingsStore } from "@/stores/adminSettings";
@@ -9137,6 +9164,13 @@ const { copyToClipboard } = useClipboard();
 const loading = ref(true);
 const loadFailed = ref(false);
 const saving = ref(false);
+// null 表示尚未读到服务端状态，不能用表单初始值覆盖独立的登录开关。
+const emailOTP = reactive({
+  enabled: false,
+  savedEnabled: null as boolean | null,
+  loading: true,
+});
+const smtpSettings = ref<HTMLElement | null>(null);
 const testingSmtp = ref(false);
 const sendingTestEmail = ref(false);
 const smtpPasswordManuallyEdited = ref(false);
@@ -11910,12 +11944,15 @@ async function saveSettings() {
         }));
       openaiFastPolicyLoaded.value = true;
     }
-    // Save web search emulation config separately (errors handled internally)
-    const wsOk = await saveWebSearchConfig();
+    // 启用验证码登录时后端会读取已保存的 SMTP 配置，必须等主设置保存成功。
+    const [emailOTPOk, wsOk] = await Promise.all([
+      saveEmailOTPSettings(),
+      saveWebSearchConfig(),
+    ]);
     // Refresh cached settings so sidebar/header update immediately
     await appStore.fetchPublicSettings(true);
     await adminSettingsStore.fetch(true);
-    if (wsOk) {
+    if (emailOTPOk && wsOk) {
       appStore.showSuccess(t("admin.settings.settingsSaved"));
     }
   } catch (error: unknown) {
@@ -11943,6 +11980,52 @@ async function saveSettings() {
     );
   } finally {
     saving.value = false;
+  }
+}
+
+async function openEmailSettings() {
+  selectSettingsTab("email");
+  focusSettingsTab("email");
+  await nextTick();
+  smtpSettings.value?.scrollIntoView?.({ block: "start" });
+}
+
+function applyEmailOTPSettings({ enabled }: EmailOTPSettings) {
+  if (typeof enabled !== "boolean") throw new Error("Invalid email OTP settings");
+  emailOTP.enabled = enabled;
+  emailOTP.savedEnabled = enabled;
+}
+
+async function loadEmailOTPSettings() {
+  emailOTP.loading = true;
+  try {
+    applyEmailOTPSettings(await adminAPI.settings.getEmailOTPSettings());
+  } catch {
+    emailOTP.savedEnabled = null;
+  } finally {
+    emailOTP.loading = false;
+  }
+}
+
+async function saveEmailOTPSettings(): Promise<boolean> {
+  if (emailOTP.savedEnabled === null || emailOTP.enabled === emailOTP.savedEnabled) {
+    return true;
+  }
+  try {
+    const updated = await adminAPI.settings.updateEmailOTPSettings({
+      enabled: emailOTP.enabled,
+    });
+    applyEmailOTPSettings(updated);
+    return true;
+  } catch (error: unknown) {
+    appStore.showError(
+      extractApiErrorCode(error) === "EMAIL_OTP_SMTP_REQUIRED"
+        ? t("admin.settings.emailSignIn.smtpRequired")
+        : t("admin.settings.emailSignIn.saveFailed"),
+    );
+    // 请求超时时服务端可能已更新，重新读取以免下次保存时重复切换。
+    await loadEmailOTPSettings();
+    return false;
   }
 }
 
@@ -12911,6 +12994,7 @@ async function handleDeleteProvider() {
 
 onMounted(() => {
   loadSettings();
+  loadEmailOTPSettings();
   loadSubscriptionGroups();
   loadAdminApiKey();
   loadUpstreamBillingProbeSettings();
