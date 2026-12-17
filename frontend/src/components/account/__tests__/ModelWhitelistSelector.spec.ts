@@ -14,6 +14,9 @@ const {
   showWarning,
   syncUpstreamModels,
   getModelCatalog,
+  previewFalProfile,
+  saveFalProfile,
+  deleteFalProfile,
   syncUpstreamModelsPreview
 } = vi.hoisted(() => ({
   copyToClipboard: vi.fn().mockResolvedValue(true),
@@ -23,6 +26,9 @@ const {
   showWarning: vi.fn(),
   syncUpstreamModels: vi.fn(),
   getModelCatalog: vi.fn(),
+  previewFalProfile: vi.fn(),
+  saveFalProfile: vi.fn(),
+  deleteFalProfile: vi.fn(),
   syncUpstreamModelsPreview: vi.fn()
 }))
 
@@ -49,6 +55,9 @@ vi.mock('@/api/admin/accounts', () => ({
   accountsAPI: {
     syncUpstreamModels,
     getModelCatalog,
+    previewFalProfile,
+    saveFalProfile,
+    deleteFalProfile,
     syncUpstreamModelsPreview
   }
 }))
@@ -103,6 +112,48 @@ function findModelRow(wrapper: ReturnType<typeof mountSelector>, modelId: string
 }
 
 describe('ModelWhitelistSelector', () => {
+  it('inspects, narrows and removes a shared fal contract independently of the whitelist', async () => {
+    const id = 'fal-ai/minimax/image-01'
+    const entry = { id, status: 'active', ready: false, can_import: true, source: 'fal_catalog', category: 'text-to-image', operations: ['image.generate'], reason: 'operation_not_supported' }
+    const initial = { models: [], capabilities: [entry] }
+    getModelCatalog.mockReset().mockResolvedValueOnce(initial)
+      .mockResolvedValueOnce({ models: [id], capabilities: [{ ...entry, ready: true, source: 'fal_schema', reason: undefined }] })
+      .mockResolvedValueOnce(initial)
+    const profile = { endpoint: id, output: 'image', prompt_field: 'prompt', result_path: 'images.0', options: { max_prompt_chars: 1500, aspect_ratios: ['1:1', '16:9'] } }
+    const options = { max_prompt_chars: 100, aspect_ratios: ['16:9'] }
+    previewFalProfile.mockResolvedValueOnce({ profile, version: 'v1' }).mockResolvedValueOnce({ profile, version: 'v1', saved: options })
+    const wrapper = mountSelector({ platform: 'fal', accountId: 44 })
+    await flushPromises()
+    expect(wrapper.get('[data-testid="select-model"]').attributes('disabled')).toBeDefined()
+    await wrapper.get('[data-testid="fal-profile"]').trigger('click')
+    await flushPromises()
+    expect(previewFalProfile).toHaveBeenCalledWith(44, id)
+    expect(wrapper.text()).toContain('/v1/media/image/generations')
+    const fields = wrapper.findAll('section input')
+    await fields[0].setValue('100')
+    await fields[1].setValue('16:9, 16:9')
+    await wrapper.get('[data-testid="save-fal-profile"]').trigger('click')
+    expect(saveFalProfile).not.toHaveBeenCalled()
+    await fields[1].setValue('16:9')
+    await wrapper.get('[data-testid="save-fal-profile"]').trigger('click')
+    await flushPromises()
+    expect(saveFalProfile).toHaveBeenCalledWith(44, id, 'v1', options)
+    expect(wrapper.emitted('update:modelValue')).toBeUndefined()
+    expect(wrapper.get('[data-testid="select-model"]').attributes('disabled')).toBeUndefined()
+    await wrapper.get('[data-testid="fal-profile"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('section input[type=number]').element.value).toBe('100')
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    try {
+      await wrapper.findAll('section button').find(btn => btn.text().endsWith('.falRemove'))!.trigger('click')
+      await flushPromises()
+      expect(deleteFalProfile).toHaveBeenCalledWith(44, id)
+      expect(wrapper.get('[data-testid="select-model"]').attributes('disabled')).toBeDefined()
+    } finally {
+      confirm.mockRestore()
+    }
+  })
+
   it('ignores a saved fal catalog response after switching accounts', async () => {
     const previous = deferred<{ models: string[] }>()
     getModelCatalog.mockReset().mockReturnValueOnce(previous.promise).mockResolvedValueOnce({ models: ['fal-ai/veo3.1'] })

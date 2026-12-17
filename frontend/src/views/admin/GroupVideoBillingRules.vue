@@ -33,7 +33,7 @@
         <ul class="max-h-56 space-y-1 overflow-auto">
           <li v-for="model in matches" :key="model.id">
             <button type="button" class="w-full break-words rounded px-2 py-1 text-left text-sm hover:bg-gray-100 dark:hover:bg-dark-700" @click="start(model.id)">
-              {{ model.name }} <span v-if="model.id !== model.name" class="text-xs text-gray-500">{{ model.id }}</span>
+              {{ model.name }} <span v-if="model.output" class="text-xs text-gray-500">· {{ model.output }}</span> <span v-if="model.id !== model.name" class="text-xs text-gray-500">{{ model.id }}</span>
               <span v-if="rules[model.id]" class="ml-1 text-xs">{{ t('admin.groups.videoPricing.configured') }}</span>
             </button>
           </li>
@@ -54,7 +54,7 @@
             <select class="input mt-1" :value="draft.unit" @change="changeUnit">
               <option value="" disabled>{{ t('admin.groups.videoPricing.selectUnit') }}</option>
               <option value="generation">{{ t('admin.groups.videoPricing.byGeneration') }}</option>
-              <option value="second">{{ t('admin.groups.videoPricing.byDuration') }}</option>
+              <option v-if="!entry.per_generation_only" value="second">{{ t('admin.groups.videoPricing.byDuration') }}</option>
             </select>
           </label>
           <template v-if="draft.unit">
@@ -69,7 +69,7 @@
               <summary class="cursor-pointer text-xs">{{ t('admin.groups.videoPricing.specOverrides') }}</summary>
               <div class="mt-2 grid max-h-60 grid-cols-2 gap-2 overflow-auto sm:grid-cols-3">
                 <label v-for="spec in entry.specs" :key="spec.key" class="text-xs">
-                  {{ tierLabel(spec.resolution) }} · {{ spec.duration }}s<template v-if="spec.aspect_ratio"> · {{ spec.aspect_ratio }}</template> · {{ unitLabel(draft.unit) }}
+                  {{ tierLabel(spec.resolution) }}<template v-if="spec.duration"> · {{ spec.duration }}s</template><template v-if="spec.aspect_ratio"> · {{ spec.aspect_ratio }}</template> · {{ unitLabel(draft.unit) }}
                   <input v-model="draft.specRates[spec.key]" type="number" min="0" step="any" class="input mt-1" />
                 </label>
               </div>
@@ -163,7 +163,7 @@ function start(id: string) {
   picker.value = false
   changedUnit.value = false
   invalid.value = false
-  draft.value = { id, unit: rule?.unit ?? '', rates: { ...rule?.rates }, specRates: { ...rule?.spec_rates } }
+  draft.value = { id, unit: rule?.unit ?? (byID.value.get(id)?.per_generation_only ? 'generation' : ''), rates: { ...rule?.rates }, specRates: { ...rule?.spec_rates } }
 }
 function close() { picker.value = false; draft.value = undefined }
 function changeUnit(event: Event) {

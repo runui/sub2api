@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"sort"
 	"strings"
 
@@ -8,13 +9,15 @@ import (
 )
 
 type VideoBillingModel struct {
-	ID             string                      `json:"id"`
-	Name           string                      `json:"name"`
-	Aliases        []string                    `json:"aliases,omitempty"`
-	Resolutions    []string                    `json:"resolutions"`
-	Specs          []VideoPriceOption          `json:"specs,omitempty"`
-	AllowZeroRate  bool                        `json:"allow_zero_rate"`
-	Recommendation *VideoBillingRecommendation `json:"recommendation,omitempty"`
+	Output            string                      `json:"output,omitempty"`
+	PerGenerationOnly bool                        `json:"per_generation_only,omitempty"`
+	ID                string                      `json:"id"`
+	Name              string                      `json:"name"`
+	Aliases           []string                    `json:"aliases,omitempty"`
+	Resolutions       []string                    `json:"resolutions"`
+	Specs             []VideoPriceOption          `json:"specs,omitempty"`
+	AllowZeroRate     bool                        `json:"allow_zero_rate"`
+	Recommendation    *VideoBillingRecommendation `json:"recommendation,omitempty"`
 }
 
 type VideoPriceOption struct {
@@ -33,22 +36,45 @@ type VideoBillingRecommendation struct {
 }
 
 func VideoBillingCatalog() []VideoBillingModel {
+	return mediaBillingCatalog(nil)
+}
+
+func (s *adminServiceImpl) GetVideoPricingCatalog(ctx context.Context) ([]VideoBillingModel, error) {
+	profiles, err := loadFalProfiles(ctx, s.accountRepo, nil)
+	if err != nil {
+		return nil, err
+	}
+	return mediaBillingCatalog(profiles), nil
+}
+
+func mediaBillingCatalog(profiles falVideoRegistry) []VideoBillingModel {
 	rows := []VideoBillingModel{
 		{ID: VideoPriceFamilyGrokImagineVideo, Name: "Grok Imagine Video", Resolutions: falImagineVideoResolutions, AllowZeroRate: true,
 			Recommendation: &VideoBillingRecommendation{VideoModelBillingRule: domain.VideoModelBillingRule{Unit: domain.VideoBillingPerSecond, Rates: map[string]float64{"480p": .05, "720p": .07}}, Source: "https://docs.x.ai/developers/models/grok-imagine-video", CheckedOn: "2026-11-25", Conditions: "xai_output_only"}},
 		{ID: VideoPriceFamilyGrokImagineVideo15, Name: "Grok Imagine Video 1.5", Aliases: []string{falVideoUpstreamModel, falVideoTextEndpoint, falVideoImageEndpoint}, Resolutions: falImagineVideoResolutions, AllowZeroRate: true,
 			Recommendation: &VideoBillingRecommendation{VideoModelBillingRule: domain.VideoModelBillingRule{Unit: domain.VideoBillingPerSecond, Rates: map[string]float64{"480p": .08, "720p": .14, "1080p": .25}}, Source: "https://fal.ai/models/" + falVideoImageEndpoint + "/llms.txt", CheckedOn: "2026-11-25", Conditions: "output_only"}},
 	}
-	for id, p := range falVideoProfiles {
-		row := VideoBillingModel{ID: id, Name: strings.TrimPrefix(id, "fal-ai/")}
+	add := func(id string, p falVideoProfile) {
+		row := VideoBillingModel{ID: id, Name: strings.TrimPrefix(id, "fal-ai/"), Output: p.Output, PerGenerationOnly: p.DefaultDuration == 0}
 		for _, resolution := range p.Resolutions {
 			row.Resolutions = append(row.Resolutions, falVideoResolutionPriceKey(resolution))
 		}
 		for _, spec := range p.specs() {
-			row.Specs = append(row.Specs, VideoPriceOption{spec.key(), falVideoResolutionPriceKey(spec.Resolution), spec.Duration, spec.AspectRatio})
+			if key := p.specKey(spec); key != "" {
+				row.Specs = append(row.Specs, VideoPriceOption{key, falVideoResolutionPriceKey(spec.Resolution), spec.Duration, spec.AspectRatio})
+			}
 		}
-		row.Recommendation = recommendVideoRate(row)
+		// An imported variant must never inherit a similarly named model's price.
+		if p.Output == "" {
+			row.Recommendation = recommendVideoRate(row)
+		}
 		rows = append(rows, row)
+	}
+	for id, p := range falVideoProfiles {
+		add(id, p)
+	}
+	for id, p := range profiles {
+		add(id, p)
 	}
 	sort.Slice(rows, func(i, j int) bool { return rows[i].ID < rows[j].ID })
 	return rows
@@ -74,8 +100,8 @@ func recommendVideoRate(model VideoBillingModel) *VideoBillingRecommendation {
 		r.Rates, r.Conditions = map[string]float64{"auto": .112}, "audio_off"
 	case strings.HasPrefix(id, "fal-ai/kling-video/v2.6/pro/"):
 		r.Rates, r.Conditions = map[string]float64{"auto": .07}, "audio_off"
-	case strings.HasPrefix(id, "fal-ai/minimax/hailuo-02/pro/"):
-		r.Rates = map[string]float64{"1080p": .08}
+	case strings.HasPrefix(id, "fal-ai/minimax/"), strings.HasPrefix(id, "minimax/"):
+		return recommendMiniMaxVideoRate(id, r)
 	case strings.HasPrefix(id, "fal-ai/pixverse/v5.5/"):
 		r.Unit, r.Conditions = domain.VideoBillingPerGeneration, "single_clip_audio_off"
 		r.SpecRates = make(map[string]float64)
@@ -97,6 +123,44 @@ func recommendVideoRate(model VideoBillingModel) *VideoBillingRecommendation {
 		// The official 1280x720/121-frame example matches our pinned payload.
 		r.Unit, r.Estimated = domain.VideoBillingPerGeneration, true
 		r.SpecRates = map[string]float64{"720p-5s-16x9": .270}
+	default:
+		return nil
+	}
+	return r
+}
+
+func recommendMiniMaxVideoRate(id string, r *VideoBillingRecommendation) *VideoBillingRecommendation {
+	r.CheckedOn = "2026-12-17"
+	switch id {
+	case "minimax/h3/text-to-video", "minimax/h3/image-to-video", "minimax/h3/reference-to-video":
+		r.Rates = map[string]float64{"480p": .05, "768p": .06, "2k": .13, "4k": .16}
+	case "minimax/h3-max-turbo/text-to-video", "minimax/h3-max-turbo/image-to-video":
+		r.Rates = map[string]float64{"480p": .025, "768p": .04, "1080p": .08}
+	case "minimax/h3-max/text-to-video", "minimax/h3-max/image-to-video",
+		"minimax/h3-max/reference-to-video", "minimax/h3-max-turbo/reference-to-video":
+		// Turbo reference uses the Max rate. One reference image fits within
+		// the included 4096 tokens, even at the largest accepted aspect ratio.
+		r.Rates = map[string]float64{"480p": .05, "768p": .08, "1080p": .16}
+	case "fal-ai/minimax/hailuo-02/pro/text-to-video", "fal-ai/minimax/hailuo-02/pro/image-to-video":
+		r.Rates = map[string]float64{"1080p": .08}
+	case "fal-ai/minimax/hailuo-02/standard/text-to-video":
+		r.Rates = map[string]float64{"768p": .045}
+	case "fal-ai/minimax/hailuo-02/standard/image-to-video":
+		r.Rates, r.Estimated = map[string]float64{"512p": .017, "768p": .045}, true
+	case "fal-ai/minimax/hailuo-02-fast/image-to-video":
+		r.Rates, r.Estimated = map[string]float64{"512p": .017}, true
+	case "fal-ai/minimax/hailuo-2.3/standard/text-to-video", "fal-ai/minimax/hailuo-2.3/standard/image-to-video":
+		r.Unit, r.SpecRates = domain.VideoBillingPerGeneration, map[string]float64{"768p-6s": .28, "768p-10s": .56}
+	case "fal-ai/minimax/hailuo-2.3-fast/standard/image-to-video":
+		r.Unit, r.SpecRates = domain.VideoBillingPerGeneration, map[string]float64{"768p-6s": .19, "768p-10s": .32}
+	case "fal-ai/minimax/hailuo-2.3/pro/text-to-video", "fal-ai/minimax/hailuo-2.3/pro/image-to-video":
+		r.Unit, r.SpecRates = domain.VideoBillingPerGeneration, map[string]float64{"1080p-6s": .49}
+	case "fal-ai/minimax/hailuo-2.3-fast/pro/image-to-video":
+		r.Unit, r.SpecRates = domain.VideoBillingPerGeneration, map[string]float64{"1080p-6s": .33}
+	case "fal-ai/minimax/video-01", "fal-ai/minimax/video-01/image-to-video", "fal-ai/minimax/video-01-subject-reference",
+		"fal-ai/minimax/video-01-live", "fal-ai/minimax/video-01-live/image-to-video",
+		"fal-ai/minimax/video-01-director", "fal-ai/minimax/video-01-director/image-to-video":
+		r.Unit, r.SpecRates = domain.VideoBillingPerGeneration, map[string]float64{"720p-6s": .5}
 	default:
 		return nil
 	}

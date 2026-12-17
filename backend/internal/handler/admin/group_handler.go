@@ -364,7 +364,12 @@ type CompositeRoutePreviewRequest struct {
 }
 
 func (h *GroupHandler) GetVideoPricingCatalog(c *gin.Context) {
-	response.Success(c, service.VideoBillingCatalog())
+	models, err := h.adminService.GetVideoPricingCatalog(c.Request.Context())
+	if err != nil {
+		response.InternalError(c, "Failed to read media pricing catalog")
+		return
+	}
+	response.Success(c, models)
 }
 
 // List handles listing all groups with pagination

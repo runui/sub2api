@@ -107,6 +107,9 @@ func TestVideoTaskCreateRejectsUnsupportedFields(t *testing.T) {
 		`"image":"http://example.com/a"`, `"image":"data:image/png;base64,aaaa"`,
 		`"image":"https://user@example.com/a"`, `"image":"https://example.com/a#"`,
 		`"image":"https://example.com:123/a"`, `"image":"https://localhost./a"`,
+		`"video_url":"https://127.0.0.1/source.mp4"`, `"video_url":"http://example.com/source.mp4"`,
+		`"video_url":"https://example.com/source.mp4","image_url":"https://example.com/frame.png"`,
+		`"media_type":"image"`, `"num_images":2`,
 	} {
 		t.Run(fields, func(t *testing.T) {
 			body := fmt.Sprintf(`{"model":%q,"prompt":"waves",%s}`, videoTestModel, fields)
@@ -114,6 +117,81 @@ func TestVideoTaskCreateRejectsUnsupportedFields(t *testing.T) {
 			createVideoTaskForTest(t, h, c)
 			require.Equal(t, http.StatusBadRequest, w.Code)
 			require.Contains(t, w.Body.String(), `"type":"invalid_request_error"`)
+		})
+	}
+}
+
+func TestFalMediaHTTP(t *testing.T) {
+	for _, tc := range []struct{ media, mime string }{{"image", "image/png"}, {"audio", "audio/mpeg"}} {
+		t.Run(tc.media, func(t *testing.T) {
+			_, _, key := videoTaskTestContext(http.MethodGet, "/", nil)
+			key.Group.AllowVideoGeneration = false
+			task := videotask.Task{ID: videotask.NewID(), Model: "alias", MediaType: tc.media, State: "queued"}
+			contentType := tc.mime
+			calls := 0
+			h := &VideoTaskHandler{tasks: &videoTaskTestTasks{
+				submit: func(req service.VideoTaskRequest) (videotask.Task, error) {
+					calls++
+					require.Equal(t, tc.media, req.MediaType)
+					require.Equal(t, "alias", req.RoutingModel)
+					if req.Prompt == "unpriced" {
+						return videotask.Task{}, service.ErrVideoModelPriceMissing
+					}
+					return task, nil
+				},
+				get: func(id string, user, apiKey, group int64) (videotask.Task, error) {
+					require.Equal(t, []int64{7, 8, 9}, []int64{user, apiKey, group})
+					require.Equal(t, task.ID, id)
+					return task, nil
+				},
+				open: func(videotask.Task, string) (*http.Response, error) {
+					return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {contentType}}, ContentLength: 4, Body: io.NopCloser(strings.NewReader("file"))}, nil
+				},
+			}}
+			r := gin.New()
+			r.Use(func(c *gin.Context) {
+				c.Set(string(middleware.ContextKeyAPIKey), key)
+				c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 7})
+			})
+			create, status := "/v1/media/"+tc.media+"/generations", "/v1/media/"+task.ID
+			r.POST(create, func(c *gin.Context) {
+				body, err := io.ReadAll(c.Request.Body)
+				require.NoError(t, err)
+				h.Create(c, service.PlatformFal, "alias", "alias", body)
+			})
+			r.GET("/v1/media/:request_id", h.Status)
+			r.GET("/v1/media/:request_id/content", h.Content)
+			r.GET("/v1/videos/:request_id", h.Status)
+			call := func(path, prompt string, want int) string {
+				t.Helper()
+				req := httptest.NewRequest(http.MethodGet, path, nil)
+				if prompt != "" {
+					req = httptest.NewRequest(http.MethodPost, path, strings.NewReader(fmt.Sprintf(`{"model":"alias","prompt":%q}`, prompt)))
+					req.Header.Set("Content-Type", "application/json")
+				}
+				w := httptest.NewRecorder()
+				r.ServeHTTP(w, req)
+				require.Equal(t, want, w.Code, w.Body.String())
+				return w.Body.String()
+			}
+			if tc.media == "image" {
+				require.Contains(t, call(create, "waves", 403), "image_generation_disabled")
+				require.Zero(t, calls)
+				key.Group.AllowImageGeneration = true
+			}
+			require.Contains(t, call(create, "unpriced", 400), "media_price_missing")
+			require.JSONEq(t, `{"request_id":"`+task.ID+`"}`, call(create, "waves", 200))
+			key.Group.AllowImageGeneration = false
+			require.Contains(t, call(status+"/content", "", 409), "media_not_ready")
+			task.State = "succeeded"
+			require.JSONEq(t, fmt.Sprintf(`{"request_id":%q,"model":"alias","status":"done",%q:{"url":%q}}`, task.ID, tc.media, status+"/content"), call(status, "", 200))
+			require.Equal(t, "file", call(status+"/content", "", 200))
+			for _, contentType = range []string{"video/mp4", "image/svg+xml", "text/html"} {
+				require.NotContains(t, call(status+"/content", "", 502), "file")
+			}
+			call("/v1/videos/"+task.ID, "", 404)
+			task.MediaType = "video"
+			call(status, "", 404)
 		})
 	}
 }

@@ -628,7 +628,48 @@ export interface UpstreamModelCapability {
   source: string
   ready: boolean
   requires_price?: boolean
+  can_import?: boolean
   reason?: string
+}
+
+export interface FalProfileOptions {
+  max_prompt_chars: number
+  durations?: number[]
+  resolutions?: string[]
+  aspect_ratios?: string[]
+}
+
+export interface FalProfilePreview {
+  version: string
+  saved?: FalProfileOptions
+  profile: {
+    endpoint: string
+    output: 'video' | 'image' | 'audio'
+    prompt_field: string
+    min_prompt_chars?: number
+    image_field?: string
+    image_array?: boolean
+    video_field?: string
+    result_path: string
+    duration_encoding?: string
+    fixed?: Record<string, unknown>
+    options: FalProfileOptions
+  }
+}
+
+const falProfilePath = (id: number) => `/admin/accounts/${id}/models/fal-profile`
+
+export async function previewFalProfile(id: number, endpoint: string) {
+  const { data } = await apiClient.get<FalProfilePreview>(falProfilePath(id), { params: { endpoint_id: endpoint } })
+  return data
+}
+
+export async function saveFalProfile(id: number, endpoint: string, version: string, options: FalProfileOptions) {
+  await apiClient.put(falProfilePath(id), { version, options }, { params: { endpoint_id: endpoint } })
+}
+
+export async function deleteFalProfile(id: number, endpoint: string) {
+  await apiClient.delete(falProfilePath(id), { params: { endpoint_id: endpoint } })
 }
 
 export interface UpstreamModelSyncWarning {
@@ -1203,6 +1244,9 @@ export const accountsAPI = {
   getAvailableModels,
   syncUpstreamModels,
   getModelCatalog,
+  previewFalProfile,
+  saveFalProfile,
+  deleteFalProfile,
   syncUpstreamModelsPreview,
   generateAuthUrl,
   exchangeCode,

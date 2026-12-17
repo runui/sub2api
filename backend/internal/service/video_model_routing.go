@@ -7,16 +7,20 @@ import (
 	"strings"
 )
 
-func (s *GatewayService) videoModelAccounts(ctx context.Context, groupID int64) ([]Account, error) {
+func (s *GatewayService) videoModelAccounts(ctx context.Context, groupID int64, model string) ([]Account, error) {
 	if s == nil || s.accountRepo == nil {
 		return nil, nil
 	}
 	platforms := slices.Sorted(maps.Keys(providerModelCapabilities["video.generate"]))
-	return s.accountRepo.ListModelAvailabilityCandidates(ctx, &groupID, platforms, false)
+	accounts, err := s.accountRepo.ListModelAvailabilityCandidates(ctx, &groupID, platforms, false)
+	if err != nil {
+		return nil, err
+	}
+	return bindFalProfiles(ctx, s.accountRepo, accounts, model)
 }
 
 func (s *GatewayService) resolveVideoModelOwnership(ctx context.Context, groupID int64, model string) (CompositeModelOwnership, error) {
-	accounts, err := s.videoModelAccounts(ctx, groupID)
+	accounts, err := s.videoModelAccounts(ctx, groupID, model)
 	if err != nil {
 		return CompositeModelOwnership{}, err
 	}
@@ -70,8 +74,15 @@ func catalogVideoSupport(group *Group, ownershipAccounts, eligibleAccounts []Acc
 			support.inputs |= catalogText
 			// The legacy Imagine adapter chooses its endpoint from the input.
 			// Other fal IDs have fixed profiles, including whether image is accepted.
-			if upstream == falVideoUpstreamModel || falVideoProfiles[upstream].ImageField != "" {
+			profile, builtIn := falVideoProfiles[upstream]
+			if !builtIn {
+				profile = account.falProfiles[upstream]
+			}
+			if upstream == falVideoUpstreamModel || profile.ImageField != "" {
 				support.inputs |= catalogImageInput
+			}
+			if profile.VideoField != "" {
+				support.inputs |= catalogVideoInput
 			}
 		}
 	}

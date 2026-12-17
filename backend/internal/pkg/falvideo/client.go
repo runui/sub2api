@@ -1,4 +1,4 @@
-// Package falvideo adapts the fal queue API for video generation.
+// Package falvideo adapts the fal queue API for media generation.
 package falvideo
 
 import (
@@ -66,7 +66,7 @@ type Reference struct {
 	ResponseURL string `json:"response_url"`
 }
 
-// Result contains a video URL and its metadata, which may be absent in fal's response.
+// Result contains a media URL and optional metadata.
 type Result struct {
 	URL      string  `json:"url"`
 	Duration float64 `json:"duration"`
@@ -106,11 +106,17 @@ func (c *Client) Submit(ctx context.Context, key, endpoint string, input Input) 
 // SubmitJSON shares queue and reference validation with the legacy typed client.
 // The caller is responsible for validating the model-specific request body.
 func (c *Client) SubmitJSON(ctx context.Context, key, endpoint string, payload json.RawMessage) (Reference, error) {
+	return c.SubmitJSONWithDeployment(ctx, key, endpoint, "", payload)
+}
+
+// SubmitJSONWithDeployment always posts to the public endpoint. A pinned
+// deployment ID only allows its exact Queue path or owner/app in the response.
+func (c *Client) SubmitJSONWithDeployment(ctx context.Context, key, endpoint, deployment string, payload json.RawMessage) (Reference, error) {
 	if !strings.Contains(endpoint, "://") {
 		endpoint = "https://" + queueHost + "/" + endpoint
 	}
 	u, parts, err := queueURL(endpoint)
-	if err != nil || !isModelPath(parts) {
+	if err != nil || !isModelPath(parts) || (deployment != "" && !ValidEndpointID(deployment)) {
 		return Reference{}, errors.New("falvideo: invalid model endpoint")
 	}
 	var ref Reference
@@ -122,7 +128,10 @@ func (c *Client) SubmitJSON(ctx context.Context, key, endpoint string, payload j
 		return Reference{}, err
 	}
 	modelPath := strings.TrimSuffix(resultURL.Path, "/requests/"+ref.RequestID)
-	if modelPath != u.Path && modelPath != "/"+strings.Join(parts[:2], "/") {
+	matches := func(id string) bool {
+		return modelPath == "/"+id || modelPath == "/"+strings.Join(strings.Split(id, "/")[:2], "/")
+	}
+	if !matches(strings.TrimPrefix(u.Path, "/")) && (deployment == "" || !matches(deployment)) {
 		return Reference{}, errors.New("falvideo: queue reference does not match submitted model")
 	}
 	return ref, nil
@@ -211,6 +220,12 @@ func isModelPath(parts []string) bool {
 	return len(parts) >= 2 && !slices.Contains(parts[2:], "requests")
 }
 
+// ValidEndpointID applies the queue's path rules to catalog IDs, excluding URLs.
+func ValidEndpointID(id string) bool {
+	_, parts, err := queueURL("https://" + queueHost + "/" + id)
+	return len(id) <= 255 && err == nil && isModelPath(parts)
+}
+
 func (r Reference) urls() (statusURL, responseURL *url.URL, err error) {
 	status, _, err := queueURL(r.StatusURL)
 	if err != nil {
@@ -269,6 +284,12 @@ func (c *Client) request(ctx context.Context, key, method string, u *url.URL, pa
 				upstream.Code = details.ErrorType
 				if upstream.Code == "" {
 					upstream.Code = details.Code
+				}
+				// Some completed jobs report the error type in detail[0]. The
+				// other fields can contain user input or URLs and stay private.
+				if items, ok := details.Detail.([]any); upstream.Code == "" && ok && len(items) == 1 {
+					item, _ := items[0].(map[string]any)
+					upstream.Code, _ = item["type"].(string)
 				}
 				upstream.Message = details.Error
 				if upstream.Message == "" {

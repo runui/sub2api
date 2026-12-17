@@ -60,6 +60,41 @@ func newGatewayRoutesTestRouterWithConfig(cfg *config.Config, platform ...string
 	return router
 }
 
+func TestGatewayRoutesFalMedia(t *testing.T) {
+	group := &service.Group{ID: 1, Platform: service.PlatformComposite, ModelAllowlist: service.GroupModelAllowlist{Enabled: true, Models: []string{"waves"}}}
+	r := gin.New()
+	RegisterGatewayRoutes(r, &handler.Handlers{Gateway: &handler.GatewayHandler{}, OpenAIGateway: &handler.OpenAIGatewayHandler{}, AsyncImage: handler.NewAsyncImageHandler(nil, nil), VideoTask: handler.NewVideoTaskHandler(nil, nil)},
+		servermiddleware.APIKeyAuthMiddleware(func(c *gin.Context) {
+			c.Set(string(servermiddleware.ContextKeyAPIKey), &service.APIKey{ID: 3, GroupID: &group.ID, Group: group})
+			c.Set(string(servermiddleware.ContextKeyUser), servermiddleware.AuthSubject{UserID: 7})
+		}), nil, nil, nil, nil, nil, &config.Config{Gateway: config.GatewayConfig{MaxBodySize: 1 << 20}})
+	for _, media := range []string{"image", "audio"} {
+		path := "/v1/media/" + media + "/generations"
+		for _, tc := range []struct {
+			body    string
+			want    int
+			message string
+		}{
+			{`{"model":"other","prompt":"sea"}`, 404, "not available for this group"},
+			{`{"prompt":"sea"}`, 400, "model is required"},
+			// With no executor the allowed model reaches the media handler.
+			{`{"model":"waves","prompt":"sea"}`, 503, "temporarily unavailable"},
+		} {
+			w := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", "application/json")
+			r.ServeHTTP(w, req)
+			require.Equal(t, tc.want, w.Code, w.Body.String())
+			require.Contains(t, w.Body.String(), tc.message)
+		}
+	}
+	for _, suffix := range []string{"", "/content"} {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/v1/media/vidtask_abc"+suffix, nil))
+		require.Equal(t, http.StatusServiceUnavailable, w.Code, w.Body.String())
+	}
+}
+
 func TestGatewayRoutesOpenAIResponsesCompactPathIsRegistered(t *testing.T) {
 	router := newGatewayRoutesTestRouter()
 

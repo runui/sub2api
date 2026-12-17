@@ -304,7 +304,7 @@ func ApplyPinnedCodexModelsMapping(response *OpenAIModelsResponse, account *Acco
 
 // FetchPinnedOpenAIModelsList includes explicitly enabled scheduler fallback.
 // An authoritative empty catalog is success, including after group filtering.
-func (s *OpenAIGatewayService) FetchPinnedOpenAIModelsList(ctx context.Context, group *Group, maxAccountSwitches int, ifNoneMatch string, videos ...ModelCatalogEntry) (*OpenAIModelsResponse, *Account, error) {
+func (s *OpenAIGatewayService) FetchPinnedOpenAIModelsList(ctx context.Context, group *Group, maxAccountSwitches int, ifNoneMatch string, media ...ModelCatalogEntry) (*OpenAIModelsResponse, *Account, error) {
 	fetch := func(ctx context.Context, account *Account) (*OpenAIModelsResponse, error) {
 		response, err := s.FetchOpenAIModelsList(ctx, account)
 		if err != nil {
@@ -323,13 +323,16 @@ func (s *OpenAIGatewayService) FetchPinnedOpenAIModelsList(ctx context.Context, 
 	modelIDs := make([]string, 0)
 	byID := make(map[string]map[string]json.RawMessage)
 	capabilities := make(map[string]catalogCapabilities)
-	videoIDs := make(map[string]struct{}, len(videos))
-	for _, video := range videos {
-		videoIDs[video.ID] = struct{}{}
-		if video.Capabilities != nil {
-			capabilities[video.ID] = catalogCapabilities{video: catalogVideoCapability{
-				supported: true, inputs: catalogModalitySet(video.Capabilities.InputModalities),
-			}}
+	mediaIDs := make(map[string]struct{}, len(media))
+	for _, model := range media {
+		mediaIDs[model.ID] = struct{}{}
+		if c := model.Capabilities; c != nil {
+			capabilities[model.ID] = catalogCapabilities{
+				inputs: catalogModalitySet(c.InputModalities),
+				image:  slices.Contains(c.Operations, "image.generate"),
+				audio:  slices.Contains(c.Operations, "audio.generate"),
+				video:  catalogVideoCapability{supported: slices.Contains(c.Operations, "video.generate")},
+			}
 		}
 	}
 	resolver := newCatalogCapabilityResolver(ctx, s.channelService)
@@ -351,7 +354,7 @@ func (s *OpenAIGatewayService) FetchPinnedOpenAIModelsList(ctx context.Context, 
 			}
 			ops := catalogAccountOperations(group, result.account, id, id)
 			merged := capabilities[id]
-			if _, video := videoIDs[id]; ops == 0 && !video {
+			if _, local := mediaIDs[id]; ops == 0 && !local {
 				continue
 			}
 			if _, exists := byID[id]; !exists {
@@ -381,7 +384,7 @@ func (s *OpenAIGatewayService) FetchPinnedOpenAIModelsList(ctx context.Context, 
 			capabilities[id] = merged
 		}
 	}
-	// Local image and video models fill gaps in the upstream catalog. Preserve
+	// Local media models fill gaps in the upstream catalog. Preserve
 	// the first upstream entry's metadata even when several routes share an ID.
 	addLocalModel := func(model openai.Model) error {
 		if _, exists := byID[model.ID]; exists {
@@ -417,8 +420,8 @@ func (s *OpenAIGatewayService) FetchPinnedOpenAIModelsList(ctx context.Context, 
 			}
 		}
 	}
-	for _, video := range videos {
-		model := openai.Model{ID: video.ID, Object: "model", Type: "model", DisplayName: video.ID, OwnedBy: "openai", Created: 1704067200}
+	for _, local := range media {
+		model := openai.Model{ID: local.ID, Object: "model", Type: "model", DisplayName: local.ID, OwnedBy: "openai", Created: 1704067200}
 		if err := addLocalModel(model); err != nil {
 			return nil, nil, err
 		}
@@ -426,6 +429,8 @@ func (s *OpenAIGatewayService) FetchPinnedOpenAIModelsList(ctx context.Context, 
 	if group.ModelAllowlistEnabled() {
 		modelIDs = projectCatalogAllowlist(modelIDs, group.ModelAllowlist)
 	}
+	// Apply channel restrictions to public IDs after merging local media and before encoding capabilities.
+	modelIDs = s.channelService.modelListingFilter(ctx, group.ID).FilterIDs(modelIDs)
 	models := make([]json.RawMessage, 0, len(modelIDs))
 	for _, id := range modelIDs {
 		entry, exists := byID[id]
@@ -445,11 +450,7 @@ func (s *OpenAIGatewayService) FetchPinnedOpenAIModelsList(ctx context.Context, 
 		if err != nil {
 			return nil, nil, err
 		}
-		byID[id] = entry
 		models = append(models, encoded)
-	}
-	if filter := s.channelService.modelListingFilter(ctx, group.ID); filter != nil || group.ModelAllowlistEnabled() {
-		models = selectModelCatalogEntries(byID, filter.FilterIDs(modelIDs))
 	}
 	body, err := json.Marshal(struct {
 		Object string            `json:"object"`

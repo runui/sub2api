@@ -77,9 +77,16 @@
               <ModelIcon :model="model.value" size="18px" />
               <span class="min-w-0">
                 <span class="block truncate text-gray-900 dark:text-white">{{ model.value }}</span>
-                <span v-if="model.disabledReason" class="block text-xs text-gray-500">{{ t(`admin.accounts.catalogModelReasons.${model.disabledReason}`) }}</span>
+                <span v-if="model.disabledReason" class="block text-xs text-gray-500">{{ t(`admin.accounts.catalogModelReasons.${importable.get(model.value) === false ? 'not_adapted' : model.disabledReason}`) }}</span>
               </span>
             </button>
+            <button
+              v-if="accountId && importable.has(model.value)"
+              type="button"
+              class="shrink-0 px-2 py-1 text-xs text-primary-600 hover:underline dark:text-primary-400"
+              data-testid="fal-profile"
+              @click="editingEndpoint = model.value"
+            >{{ t(importable.get(model.value) ? 'admin.accounts.falEdit' : 'admin.accounts.falInspect') }}</button>
             <button
               type="button"
               data-testid="copy-model-id"
@@ -97,6 +104,17 @@
         </div>
       </div>
     </div>
+
+    <FalProfileEditor
+      v-if="manualCatalog && accountId && editingEndpoint"
+      :key="`${accountId}:${editingEndpoint}`"
+      :account-id="accountId"
+      :endpoint="editingEndpoint"
+      :imported="!!importable.get(editingEndpoint)"
+      @close="editingEndpoint = ''"
+      @changed="reloadFalCatalog"
+    />
+    <p v-if="manualCatalog && !accountId && discoveredCapabilities.length" class="mb-3 text-xs text-gray-500">{{ t('admin.accounts.falSaveAccount') }}</p>
 
     <!-- Quick Actions -->
     <div class="mb-4 flex flex-wrap gap-2">
@@ -182,6 +200,7 @@ import { accountsAPI } from '@/api/admin/accounts'
 import type { SyncUpstreamModelsResult, SyncUpstreamPreviewParams, UpstreamModelCapability } from '@/api/admin/accounts'
 import { useClipboard } from '@/composables/useClipboard'
 import ModelIcon from '@/components/common/ModelIcon.vue'
+import FalProfileEditor from './FalProfileEditor.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { allModels, getModelsByPlatform } from '@/composables/useModelWhitelist'
 import { supportsUpstreamModelSync } from '@/constants/platformCatalog'
@@ -217,6 +236,25 @@ const discoveredCapabilities = ref<UpstreamModelCapability[]>([])
 const discoveredModels = ref<string[]>([])
 const observedAt = ref<string>()
 const manualCatalog = computed(() => props.platform === 'fal')
+const editingEndpoint = ref('')
+const importable = computed(() => new Map(manualCatalog.value ? discoveredCapabilities.value
+  .filter(entry => entry.source === 'fal_schema' || entry.can_import)
+  .map(entry => [entry.id, entry.source === 'fal_schema'] as const) : []))
+
+async function reloadFalCatalog() {
+  editingEndpoint.value = ''
+  if (!props.accountId) return
+  const version = ++upstreamSyncVersion
+  isSyncingUpstream.value = true
+  try {
+    const result = await accountsAPI.getModelCatalog(props.accountId)
+    if (version === upstreamSyncVersion) applyCatalog(result)
+  } catch (error) {
+    if (version === upstreamSyncVersion) appStore.showError(extractApiErrorMessage(error, t('admin.accounts.syncUpstreamModelsFailed')))
+  } finally {
+    if (version === upstreamSyncVersion) isSyncingUpstream.value = false
+  }
+}
 const disabledModels = computed(() => new Map(manualCatalog.value
   ? discoveredCapabilities.value.filter(entry => !entry.ready).map(entry => [entry.id, entry.reason || 'not_adapted'])
   : []))
@@ -248,6 +286,7 @@ watch(
   [() => props.accountId, () => props.platform, () => manualCatalog.value && !props.accountId ? props.syncCredentials : undefined],
   async () => {
     const version = ++upstreamSyncVersion
+    editingEndpoint.value = ''
     isSyncingUpstream.value = false
     discoveredCapabilities.value = []
     discoveredModels.value = []

@@ -20,6 +20,7 @@ const (
 	catalogImage
 	catalogResponsesImage
 	catalogVideo
+	catalogAudioGeneration
 )
 
 type groupModelCatalog struct {
@@ -45,21 +46,22 @@ func (s *GatewayService) GroupModels(ctx context.Context, group *Group, platform
 	return catalog.selected, err
 }
 
-// GroupVideoModels supplies local video capabilities to fixed-account discovery.
-// Other operations must come from accounts whose upstream list returned the ID.
-func (s *GatewayService) GroupVideoModels(ctx context.Context, group *Group) ([]ModelCatalogEntry, error) {
-	if !group.AllowVideoGeneration && !GroupAllowsImageGeneration(group) {
+// GroupMediaModels supplements fixed-account discovery with local media routes.
+// A nil resolver keeps ordinary account capabilities tied to their upstream list.
+func (s *GatewayService) GroupMediaModels(ctx context.Context, group *Group) ([]ModelCatalogEntry, error) {
+	if !group.AllowVideoGeneration && !GroupAllowsImageGeneration(group) && len(group.VideoModelBillingRules) == 0 {
 		return nil, nil
 	}
 	catalog, err := s.loadGroupModelCatalog(ctx, group, group.Platform, nil)
 	if err != nil {
 		return nil, err
 	}
-	ids := catalog.videoIDs()
-	models := make([]ModelCatalogEntry, 0, len(ids))
-	for _, id := range ids {
-		video := catalogCapabilities{video: catalog.capabilities[id].video}
-		models = append(models, ModelCatalogEntry{ID: id, Capabilities: video.public()})
+	var models []ModelCatalogEntry
+	for _, id := range catalog.ids {
+		local := catalog.capabilities[id]
+		if catalog.ops[id]&catalogVideo != 0 || local.image || local.audio {
+			models = append(models, ModelCatalogEntry{ID: id, Capabilities: local.public()})
+		}
 	}
 	return models, nil
 }
@@ -103,9 +105,15 @@ func loadGroupModelCatalog(ctx context.Context, accounts catalogAccountReader, r
 		if group.AllowVideoGeneration && platform == group.Platform {
 			platforms = append(platforms, slices.Sorted(maps.Keys(providerModelCapabilities["video.generate"]))...)
 		}
+		if platform == group.Platform && !group.IsSubscriptionType() && (GroupAllowsImageGeneration(group) || len(group.VideoModelBillingRules) > 0) {
+			platforms = append(platforms, PlatformFal)
+		}
 		var err error
 		// Transient limits affect execution, not what is configured for this group.
 		snapshot, err = accounts.ListModelAvailabilityCandidates(ctx, &group.ID, dedupeAndSortModelIDs(platforms), false)
+		if err == nil {
+			snapshot, err = bindFalProfiles(ctx, accounts, snapshot, "")
+		}
 		if err != nil {
 			return groupModelCatalog{}, fmt.Errorf("read group model accounts: %w", err)
 		}
@@ -133,7 +141,7 @@ func loadGroupModelCatalog(ctx context.Context, accounts catalogAccountReader, r
 // supply capability. The group's model allowlist is applied separately.
 func buildGroupModelCatalog(group *Group, platform string, accounts []Account, routes []CompositeModelRoute, resolver *catalogCapabilityResolver) groupModelCatalog {
 	eligible := catalogEligibleAccounts(group, accounts)
-	// Fal participates in video ownership only. It must not claim the text
+	// Fal participates in media ownership only. It must not claim the text
 	// alias of an account that shares the same public ID.
 	nonVideoOwners := slices.DeleteFunc(slices.Clone(accounts), func(a Account) bool {
 		return !isConcreteRequestPlatform(a.Platform)
@@ -144,7 +152,14 @@ func buildGroupModelCatalog(group *Group, platform string, accounts []Account, r
 	for i := range eligible {
 		a := &eligible[i]
 		isVideoProvider := group.AllowVideoGeneration && platform == group.Platform && supportsVideoRoutePlatform(a.Platform)
-		if !catalogAccountPlatform(platform, a) && !isVideoProvider {
+		isFalMedia := platform == group.Platform && a.Platform == PlatformFal && len(a.falProfiles) > 0 && !group.IsSubscriptionType()
+		if !catalogAccountPlatform(platform, a) && !isVideoProvider && !isFalMedia {
+			continue
+		}
+		if a.Platform == PlatformFal {
+			for id := range stringMappingFromRaw(a.Credentials["model_mapping"]) {
+				addCatalogID(candidates, id)
+			}
 			continue
 		}
 		mapping := a.GetModelMapping()
@@ -161,9 +176,8 @@ func buildGroupModelCatalog(group *Group, platform string, accounts []Account, r
 			}
 			continue
 		}
-		// System One accounts publish their configured public names when no
-		// explicit model mapping is present. TypeSafe keeps its legacy default
-		// when no allowed-model list is configured.
+		// With no mapping, System One accounts publish their configured names.
+		// Only TypeSafe has a legacy default when the list is absent.
 		if a.IsSystemOneCapable() {
 			if allowed := a.GetConfiguredAllowedModels(); len(allowed) > 0 || a.IsOllamaCloud() {
 				for _, id := range allowed {
@@ -344,6 +358,29 @@ var catalogRouteEndpoints = [...]string{
 func catalogModelOperations(group *Group, platform string, textOwners, videoOwners, accounts []Account, routes []CompositeModelRoute, defaults map[string]map[string]struct{}, id string, resolver *catalogCapabilityResolver) (catalogOperation, catalogCapabilities) {
 	var ops catalogOperation
 	var capabilities catalogCapabilities
+	// The dedicated media endpoints resolve only explicit fal mappings. They
+	// do not participate in text or OpenAI-compatible image route selection.
+	if platform == group.Platform && !group.IsSubscriptionType() {
+		for i := range accounts {
+			a := &accounts[i]
+			if a.Platform != PlatformFal || len(a.falProfiles) == 0 {
+				continue
+			}
+			if target, ok := falAccountModel(a, id, "image"); ok && GroupAllowsImageGeneration(group) {
+				ops |= catalogImage
+				capabilities.image = true
+				capabilities.inputs |= catalogText
+				if a.falProfiles[target].ImageField != "" {
+					capabilities.inputs |= catalogImageInput
+				}
+			}
+			if target, ok := falAccountModel(a, id, "audio"); ok && group.VideoModelBillingRules[target].Unit != "" {
+				ops |= catalogAudioGeneration
+				capabilities.audio = true
+				capabilities.inputs |= catalogText
+			}
+		}
+	}
 	if platform == group.Platform && group.AllowVideoGeneration {
 		video := catalogVideoSupport(group, videoOwners, accounts, routes, id)
 		if video.visible {

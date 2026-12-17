@@ -368,7 +368,7 @@ func normalizeUpdateGroupInputForSimpleMode(input *UpdateGroupInput) {
 }
 
 func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupInput) (*Group, error) {
-	if err := validateVideoBillingRules(input.VideoModelBillingRules, nil); err != nil {
+	if err := s.validateMediaBillingRules(ctx, input.VideoModelBillingRules, nil); err != nil {
 		return nil, err
 	}
 	if s.cfg != nil && s.cfg.RunMode == config.RunModeSimple && NormalizeGroupPlatform(input.Platform) == PlatformComposite {
@@ -759,7 +759,7 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 	}
 	if input.VideoModelBillingRules != nil {
 		previous, _ := group.EffectiveVideoBillingRules()
-		if err := validateVideoBillingRules(input.VideoModelBillingRules, previous); err != nil {
+		if err := s.validateMediaBillingRules(ctx, input.VideoModelBillingRules, previous); err != nil {
 			return nil, err
 		}
 		group.VideoModelBillingRules = cloneVideoBillingRules(input.VideoModelBillingRules)

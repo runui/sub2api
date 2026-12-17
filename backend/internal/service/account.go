@@ -24,6 +24,8 @@ import (
 )
 
 type Account struct {
+	// Request-scoped fal contracts. Never serialized into credentials or scheduler snapshots.
+	falProfiles             falVideoRegistry
 	ID                      int64
 	Name                    string
 	Notes                   *string

@@ -5,6 +5,7 @@ package repository
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/usagestats"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/videotask"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
 	"github.com/stretchr/testify/suite"
@@ -503,6 +505,43 @@ func (s *UsageLogRepoSuite) TestGetByID() {
 func (s *UsageLogRepoSuite) TestGetByID_NotFound() {
 	_, err := s.repo.GetByID(s.ctx, 999999)
 	s.Require().Error(err, "expected error for non-existent ID")
+}
+
+func (s *UsageLogRepoSuite) TestGetByID_TaskMediaType() {
+	user := mustCreateUser(s.T(), s.client, &service.User{Email: "fal-usage@test.com"})
+	group := mustCreateGroup(s.T(), s.client, &service.Group{Name: "fal-usage"})
+	key := mustCreateApiKey(s.T(), s.client, &service.APIKey{UserID: user.ID, Key: "sk-fal-usage", Name: "k"})
+	account := mustCreateAccount(s.T(), s.client, &service.Account{Name: "fal-media"})
+	for _, tc := range []struct {
+		output, resolution, size, mode string
+		width, height, images, videos  int
+	}{
+		{"image", "", "2K", string(service.BillingModeImage), 0, 0, 1, 0},
+		{"image", "landscape_16_9", "4K", string(service.BillingModeImage), 3840, 2160, 1, 0},
+		{"audio", "", "", string(service.BillingModePerRequest), 0, 0, 0, 0},
+		{"video", "ultra_high_definition", "", string(service.BillingModeVideo), 0, 0, 0, 1},
+	} {
+		// Exercise the worker's real projection against the database constraints,
+		// including an image response with no dimensions and a long model alias.
+		log := service.NewMediaTaskUsageLog(videotask.Task{ID: videotask.NewID(), UserID: user.ID, APIKeyID: key.ID, AccountID: account.ID,
+			GroupID: group.ID, Model: strings.Repeat("海", 101), Endpoint: "owner/" + strings.Repeat("x", 150),
+			MediaType: tc.output, Resolution: tc.resolution, Width: tc.width, Height: tc.height, QuotedAmountUSD: .25}, strings.Repeat("a", 135))
+		_, err := s.repo.Create(s.ctx, log)
+		s.Require().NoError(err)
+		got, err := s.repo.GetByID(s.ctx, log.ID)
+		s.Require().NoError(err)
+		s.Require().Equal(&tc.mode, got.BillingMode)
+		s.Require().Equal(&tc.output, got.MediaType)
+		s.Require().Equal(.25, got.ActualCost)
+		s.Require().Equal(tc.images, got.ImageCount)
+		s.Require().Equal(tc.videos, got.VideoCount)
+		if tc.size != "" {
+			s.Require().Equal(&tc.size, got.ImageSize)
+		}
+		if tc.resolution != "" {
+			s.Require().Equal(&tc.resolution, got.BillingTier)
+		}
+	}
 }
 
 func (s *UsageLogRepoSuite) TestGetByID_ReturnsAccountRateMultiplier() {
