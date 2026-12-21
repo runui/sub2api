@@ -59,6 +59,10 @@ type SystemSettings struct {
 	AliyunCaptchaSceneID                   string
 	AliyunCaptchaPrefix                    string
 	AliyunCaptchaRegion                    string
+	RecaptchaEnabled                       bool
+	RecaptchaSiteKey                       string
+	RecaptchaSecretKey                     string
+	RecaptchaSecretKeyConfigured           bool
 	APIKeyACLTrustForwardedIP              bool
 	ForwardedClientIPHeaders               []string
 
@@ -351,6 +355,8 @@ type PublicSettings struct {
 	AliyunCaptchaSceneID                string
 	AliyunCaptchaPrefix                 string
 	AliyunCaptchaRegion                 string
+	RecaptchaEnabled                    bool
+	RecaptchaSiteKey                    string
 	SiteName                            string
 	SiteLogo                            string
 	SiteSubtitle                        string

@@ -276,9 +276,10 @@ export default {
         enable: '启用人机验证',
         enableHint: '开启后登录、注册等入口需要通过人机验证',
         provider: '验证服务商',
-        providerTurnstile: 'Cloudflare Turnstile',
-        providerTencent: '腾讯天御验证码',
-        providerAliyun: '阿里云验证码 2.0'
+         providerTurnstile: 'Cloudflare Turnstile',
+         providerTencent: '腾讯天御验证码',
+         providerAliyun: '阿里云验证码 2.0',
+         providerRecaptcha: 'Google reCAPTCHA'
       },
       tencentCaptcha: {
         title: '腾讯天御验证码',
@@ -288,7 +289,7 @@ export default {
         keepExisting: '留空以保留当前值',
         configured: '已配置，留空不会覆盖。',
         required: '启用前必须填写此项。',
-        mutualExclusion: '腾讯天御验证码与 Cloudflare Turnstile、阿里云验证码互斥，开启其中一个会自动关闭其它。',
+         mutualExclusion: '各人机验证服务商互斥，开启其中一个会自动关闭其它。',
         region: '服务站点',
         regionCn: '中国站',
         regionIntl: '国际站',
@@ -307,7 +308,7 @@ export default {
         createCloudKeys: '创建 SecretId / SecretKey',
         openWebDocs: '查看 Web 接入文档'
       },
-      aliyunCaptcha: {
+       aliyunCaptcha: {
         accessKeyId: 'AccessKey ID',
         accessKeyIdHint: '用于服务端验证的阿里云 AccessKey ID，建议使用仅含验证码权限的 RAM 子账号',
         accessKeySecret: 'AccessKey Secret',
@@ -320,8 +321,18 @@ export default {
         region: '服务地域',
         regionCn: '中国内地',
         regionSgp: '新加坡',
-        regionHint: '决定前端脚本接入区域与服务端接入点，需与阿里云验证码实例所属地域一致'
-      },
+         regionHint: '决定前端脚本接入区域与服务端接入点，需与阿里云验证码实例所属地域一致'
+       },
+       recaptcha: {
+         siteKey: '站点密钥',
+         siteKeyHint: '填写 Google reCAPTCHA v2 复选框配置中的 Site Key。',
+         console: '打开 Google reCAPTCHA 管理控制台',
+         secretKey: '私密密钥',
+         secretKeyHint: '服务端验证密钥（请保密）',
+         secretKeyConfiguredHint: '密钥已配置，留空以保留当前值。',
+         keepExisting: '留空以保留当前值',
+         v2Hint: '当前接入的是 reCAPTCHA v2 复选框模式，请在 Google reCAPTCHA 管理控制台创建复选框密钥。'
+       },
       apiKeyAcl: {
         title: 'API Key IP 访问控制',
         description: '控制 API Key 白/黑名单、操作审计日志与会话 IP/UA 绑定使用哪个客户端 IP 判断',

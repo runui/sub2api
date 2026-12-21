@@ -79,6 +79,8 @@
             :aliyun-scene-id="aliyunCaptchaSceneId"
             :aliyun-prefix="aliyunCaptchaPrefix"
             :aliyun-region="aliyunCaptchaRegion"
+            :recaptcha-enabled="recaptchaEnabled"
+            :recaptcha-site-key="recaptchaSiteKey"
             @verify="onTurnstileVerify"
             @expire="onTurnstileExpire"
             @error="onTurnstileError"
@@ -88,7 +90,7 @@
         <!-- Submit Button -->
         <button
           type="submit"
-          :disabled="isLoading || (turnstileEnabled && !turnstileToken)"
+          :disabled="isLoading || (checkboxCaptchaEnabled && !turnstileToken)"
           class="btn btn-primary w-full"
         >
           <svg
@@ -163,6 +165,11 @@ const aliyunCaptchaEnabled = ref<boolean>(false)
 const aliyunCaptchaSceneId = ref<string>('')
 const aliyunCaptchaPrefix = ref<string>('')
 const aliyunCaptchaRegion = ref<string>('cn')
+const recaptchaEnabled = ref<boolean>(false)
+const recaptchaSiteKey = ref<string>('')
+const recaptchaReady = computed(
+  () => recaptchaEnabled.value && Boolean(recaptchaSiteKey.value)
+)
 
 // Turnstile
 const turnstileRef = ref<InstanceType<typeof TurnstileWidget> | null>(null)
@@ -182,7 +189,14 @@ const actionCaptchaEnabled = computed(
 )
 const captchaEnabled = computed(
   () =>
-    (turnstileEnabled.value && Boolean(turnstileSiteKey.value)) || actionCaptchaEnabled.value
+    (turnstileEnabled.value && Boolean(turnstileSiteKey.value)) ||
+    recaptchaReady.value ||
+    actionCaptchaEnabled.value
+)
+const checkboxCaptchaEnabled = computed(
+  () =>
+    (turnstileEnabled.value && Boolean(turnstileSiteKey.value)) ||
+    recaptchaReady.value
 )
 
 const formData = reactive({
@@ -216,6 +230,8 @@ onMounted(async () => {
     aliyunCaptchaSceneId.value = settings.aliyun_captcha_scene_id || ''
     aliyunCaptchaPrefix.value = settings.aliyun_captcha_prefix || ''
     aliyunCaptchaRegion.value = settings.aliyun_captcha_region || 'cn'
+    recaptchaEnabled.value = settings.recaptcha_enabled === true
+    recaptchaSiteKey.value = settings.recaptcha_site_key || ''
   } catch (error) {
     console.error('Failed to load public settings:', error)
   }
@@ -277,7 +293,7 @@ function validateForm(): boolean {
   }
 
   // Turnstile validation
-  if (turnstileEnabled.value && !turnstileToken.value) {
+  if (checkboxCaptchaEnabled.value && !turnstileToken.value) {
     errors.turnstile = t('auth.completeVerification')
     isValid = false
   }
@@ -305,6 +321,7 @@ async function handleSubmit(): Promise<void> {
       email: formData.email,
       turnstile_token:
         turnstileEnabled.value || aliyunCaptchaEnabled.value ? turnstileToken.value : undefined,
+      recaptcha_token: recaptchaReady.value ? turnstileToken.value : undefined,
       tencent_captcha_ticket: tencentCaptchaEnabled.value ? turnstileToken.value : undefined,
       tencent_captcha_randstr: tencentCaptchaEnabled.value ? tencentCaptchaRandstr.value : undefined
     })

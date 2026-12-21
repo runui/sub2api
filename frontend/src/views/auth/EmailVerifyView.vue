@@ -67,7 +67,7 @@
         </div>
 
         <!-- Turnstile Widget for Resend -->
-        <div v-if="actionCaptchaEnabled || (turnstileEnabled && showResendTurnstile)">
+        <div v-if="actionCaptchaEnabled || (checkboxCaptchaEnabled && showResendTurnstile)">
           <TurnstileWidget
             ref="turnstileRef"
             :site-key="turnstileSiteKey"
@@ -80,6 +80,8 @@
             :aliyun-scene-id="aliyunCaptchaSceneId"
             :aliyun-prefix="aliyunCaptchaPrefix"
             :aliyun-region="aliyunCaptchaRegion"
+            :recaptcha-enabled="recaptchaEnabled"
+            :recaptcha-site-key="recaptchaSiteKey"
             @verify="onTurnstileVerify"
             @expire="onTurnstileExpire"
             @error="onTurnstileError"
@@ -99,6 +101,8 @@
             :aliyun-scene-id="aliyunCaptchaSceneId"
             :aliyun-prefix="aliyunCaptchaPrefix"
             :aliyun-region="aliyunCaptchaRegion"
+            :recaptcha-enabled="recaptchaEnabled"
+            :recaptcha-site-key="recaptchaSiteKey"
             @verify="onCreateAccountTurnstileVerify"
             @expire="onCreateAccountTurnstileExpire"
             @error="onCreateAccountTurnstileError"
@@ -150,7 +154,8 @@
             type="button"
             @click="handleResendCode"
             :disabled="
-              isSendingCode || (turnstileEnabled && showResendTurnstile && !resendTurnstileToken)
+              isSendingCode ||
+              (checkboxCaptchaEnabled && showResendTurnstile && !resendTurnstileToken)
             "
             class="text-sm text-primary-600 transition-colors hover:text-primary-500 disabled:cursor-not-allowed disabled:opacity-50 dark:text-primary-400 dark:hover:text-primary-300"
           >
@@ -270,6 +275,11 @@ const aliyunCaptchaEnabled = ref<boolean>(false)
 const aliyunCaptchaSceneId = ref<string>('')
 const aliyunCaptchaPrefix = ref<string>('')
 const aliyunCaptchaRegion = ref<string>('cn')
+const recaptchaEnabled = ref<boolean>(false)
+const recaptchaSiteKey = ref<string>('')
+const recaptchaReady = computed(
+  () => recaptchaEnabled.value && Boolean(recaptchaSiteKey.value)
+)
 const siteName = ref<string>('Sub2API')
 const registrationEmailSuffixWhitelist = ref<string[]>([])
 // 域名限量注册开关：开启时非白名单域名可注册 1 个账户（由后端判定），前端不做白名单预检。
@@ -297,7 +307,14 @@ const actionCaptchaEnabled = computed(
 )
 const captchaEnabled = computed(
   () =>
-    (turnstileEnabled.value && Boolean(turnstileSiteKey.value)) || actionCaptchaEnabled.value
+    (turnstileEnabled.value && Boolean(turnstileSiteKey.value)) ||
+    recaptchaReady.value ||
+    actionCaptchaEnabled.value
+)
+const checkboxCaptchaEnabled = computed(
+  () =>
+    (turnstileEnabled.value && Boolean(turnstileSiteKey.value)) ||
+    recaptchaReady.value
 )
 
 const errors = ref({
@@ -309,7 +326,7 @@ const validationToastMessage = computed(
   () => errors.value.code || errors.value.turnstile || ''
 )
 const pendingOAuthCreateTurnstileRequired = computed(
-  () => isPendingOAuthFlow() && turnstileEnabled.value
+  () => isPendingOAuthFlow() && checkboxCaptchaEnabled.value
 )
 const pendingOAuthCreateCaptchaEnabled = computed(
   () => isPendingOAuthFlow() && captchaEnabled.value
@@ -334,7 +351,10 @@ onMounted(async () => {
       email.value = registerData.email || ''
       password.value = registerData.password || ''
       initialTurnstileToken.value =
-        registerData.tencent_captcha_ticket || registerData.turnstile_token || ''
+        registerData.tencent_captcha_ticket ||
+        registerData.recaptcha_token ||
+        registerData.turnstile_token ||
+        ''
       initialTencentCaptchaRandstr.value = registerData.tencent_captcha_randstr || ''
       promoCode.value = registerData.promo_code || ''
       invitationCode.value = registerData.invitation_code || ''
@@ -372,6 +392,8 @@ onMounted(async () => {
     aliyunCaptchaSceneId.value = settings.aliyun_captcha_scene_id || ''
     aliyunCaptchaPrefix.value = settings.aliyun_captcha_prefix || ''
     aliyunCaptchaRegion.value = settings.aliyun_captcha_region || 'cn'
+    recaptchaEnabled.value = settings.recaptcha_enabled === true
+    recaptchaSiteKey.value = settings.recaptcha_site_key || ''
     siteName.value = settings.site_name || 'Sub2API'
     registrationEmailSuffixWhitelist.value = normalizeRegistrationEmailSuffixWhitelist(
       settings.registration_email_suffix_whitelist || []
@@ -552,10 +574,13 @@ async function sendCode(): Promise<void> {
         : undefined,
       tencent_captcha_randstr: tencentCaptchaEnabled.value
         ? resendTencentCaptchaRandstr.value || initialTencentCaptchaRandstr.value || undefined
+        : undefined,
+      recaptcha_token: recaptchaReady.value
+        ? resendTurnstileToken.value || initialTurnstileToken.value || undefined
         : undefined
     } as Parameters<typeof sendVerifyCode>[0]
     captchaProofUsed = Boolean(
-      requestPayload.turnstile_token || requestPayload.tencent_captcha_ticket
+      requestPayload.turnstile_token || requestPayload.tencent_captcha_ticket || requestPayload.recaptcha_token
     )
     const response = isPendingOAuthFlow()
       ? await sendPendingOAuthVerifyCode(requestPayload)
@@ -593,7 +618,7 @@ async function sendCode(): Promise<void> {
       resendTurnstileToken.value = ''
       resendTencentCaptchaRandstr.value = ''
       turnstileRef.value?.reset()
-      if (!requestSucceeded && turnstileEnabled.value) {
+      if (!requestSucceeded && checkboxCaptchaEnabled.value) {
         showResendTurnstile.value = true
       }
     }
@@ -610,6 +635,7 @@ function clearStoredCaptchaProof(): void {
     delete registerData.turnstile_token
     delete registerData.tencent_captcha_ticket
     delete registerData.tencent_captcha_randstr
+    delete registerData.recaptcha_token
     sessionStorage.setItem('register_data', JSON.stringify(registerData))
   } catch {
     // Invalid registration state is handled by the existing onMounted parser.
@@ -620,12 +646,12 @@ function clearStoredCaptchaProof(): void {
 
 async function handleResendCode(): Promise<void> {
   // Turnstile stays staged; Tencent is acquired from this action.
-  if (turnstileEnabled.value && !showResendTurnstile.value) {
+  if (checkboxCaptchaEnabled.value && !showResendTurnstile.value) {
     showResendTurnstile.value = true
     return
   }
 
-  if (turnstileEnabled.value && !resendTurnstileToken.value) {
+  if (checkboxCaptchaEnabled.value && !resendTurnstileToken.value) {
     errors.value.turnstile = t('auth.completeVerification')
     return
   }
@@ -682,6 +708,9 @@ async function handleVerify(): Promise<void> {
         createAccountTurnstileToken.value
           ? { turnstile_token: createAccountTurnstileToken.value }
           : {}),
+        ...(recaptchaReady.value && createAccountTurnstileToken.value
+          ? { recaptcha_token: createAccountTurnstileToken.value }
+          : {}),
         ...(tencentCaptchaEnabled.value && createAccountTurnstileToken.value
           ? {
               tencent_captcha_ticket: createAccountTurnstileToken.value,
@@ -727,6 +756,7 @@ async function handleVerify(): Promise<void> {
           turnstileEnabled.value || aliyunCaptchaEnabled.value
             ? initialTurnstileToken.value || undefined
             : undefined,
+        recaptcha_token: recaptchaReady.value ? initialTurnstileToken.value || undefined : undefined,
         tencent_captcha_ticket: tencentCaptchaEnabled.value ? initialTurnstileToken.value || undefined : undefined,
         tencent_captcha_randstr: tencentCaptchaEnabled.value ? initialTencentCaptchaRandstr.value || undefined : undefined,
         promo_code: promoCode.value || undefined,

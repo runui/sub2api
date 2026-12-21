@@ -16,6 +16,7 @@ type emailOTPSendRequest struct {
 	TurnstileToken        string `json:"turnstile_token"`
 	TencentCaptchaTicket  string `json:"tencent_captcha_ticket"`
 	TencentCaptchaRandstr string `json:"tencent_captcha_randstr"`
+	RecaptchaToken        string `json:"recaptcha_token"`
 }
 
 type emailOTPSignupFields struct {
@@ -45,7 +46,7 @@ func (h *AuthHandler) SendEmailOTP(c *gin.Context) {
 	if !bindEmailOTPRequest(c, &req) {
 		return
 	}
-	result, err := h.authService.SendEmailOTP(c.Request.Context(), req.Email, captchaProof(req.TurnstileToken, req.TencentCaptchaTicket, req.TencentCaptchaRandstr), servermiddleware.SecurityClientIP(c), c.GetHeader("Accept-Language"))
+	result, err := h.authService.SendEmailOTP(c.Request.Context(), req.Email, captchaProof(req.TurnstileToken, req.TencentCaptchaTicket, req.TencentCaptchaRandstr, req.RecaptchaToken), servermiddleware.SecurityClientIP(c), c.GetHeader("Accept-Language"))
 	if err != nil {
 		if result.RetryAfter > 0 {
 			c.Header("Retry-After", strconv.FormatInt(int64((result.RetryAfter+time.Second-1)/time.Second), 10))

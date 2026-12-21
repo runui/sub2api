@@ -292,6 +292,11 @@ const (
 	SettingKeyAliyunCaptchaPrefix          = "aliyun_captcha_prefix"            // 身份标，前端 SDK 初始化用
 	SettingKeyAliyunCaptchaRegion          = "aliyun_captcha_region"            // 地域："cn"|"sgp"，决定前端脚本区域与服务端接入点
 
+	// Google reCAPTCHA v2 设置（与其他验证码服务商互斥）
+	SettingKeyRecaptchaEnabled   = "recaptcha_enabled"
+	SettingKeyRecaptchaSiteKey   = "recaptcha_site_key"
+	SettingKeyRecaptchaSecretKey = "recaptcha_secret_key"
+
 	// API Key IP 访问控制设置
 	SettingKeyAPIKeyACLTrustForwardedIP = "api_key_acl_trust_forwarded_ip" // API Key IP 白/黑名单是否信任转发 IP
 	SettingKeyForwardedClientIPHeaders  = "forwarded_client_ip_headers"    // 自定义 CDN 客户端 IP 请求头（JSON 数组）

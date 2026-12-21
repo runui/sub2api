@@ -36,6 +36,22 @@ describe('OAuth captcha start API', () => {
     })
   })
 
+  it('posts the reCAPTCHA token in its dedicated field', async () => {
+    const request: OAuthLoginStart = {
+      provider: 'google',
+      params: { redirect: '/dashboard' }
+    }
+    const proof = { recaptcha_token: 'recaptcha-token' }
+    post.mockResolvedValue({ data: { authorize_url: 'https://accounts.google.com/o/oauth2/auth' } })
+
+    await expect(startOAuthLogin(request, proof)).resolves.toEqual({
+      authorize_url: 'https://accounts.google.com/o/oauth2/auth'
+    })
+    expect(post).toHaveBeenCalledWith('/auth/oauth/google/start', proof, {
+      params: request.params
+    })
+  })
+
   it('builds the legacy GET start URL when Tencent captcha is disabled', () => {
     expect(buildOAuthLoginStartURL({
       provider: 'wechat',

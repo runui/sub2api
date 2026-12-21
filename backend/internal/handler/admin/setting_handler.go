@@ -55,6 +55,7 @@ type SettingHandler struct {
 	emailService             *service.EmailService
 	turnstileService         *service.TurnstileService
 	aliyunCaptchaService     *service.AliyunCaptchaService
+	recaptchaService         *service.RecaptchaService
 	opsService               *service.OpsService
 	paymentConfigService     *service.PaymentConfigService
 	paymentService           *service.PaymentService
@@ -87,6 +88,12 @@ func (h *SettingHandler) SetNotificationEmailService(notificationEmailService *s
 // changing the constructor signature used by existing unit tests.
 func (h *SettingHandler) SetAliyunCaptchaService(aliyunCaptchaService *service.AliyunCaptchaService) {
 	h.aliyunCaptchaService = aliyunCaptchaService
+}
+
+// SetRecaptchaService attaches Google's secret-key validator without changing
+// the constructor signature used by existing unit tests.
+func (h *SettingHandler) SetRecaptchaService(recaptchaService *service.RecaptchaService) {
+	h.recaptchaService = recaptchaService
 }
 
 // SetStepUpDeps attaches the services backing the step-up switch preconditions
@@ -176,6 +183,9 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 		AliyunCaptchaSceneID:                                   settings.AliyunCaptchaSceneID,
 		AliyunCaptchaPrefix:                                    settings.AliyunCaptchaPrefix,
 		AliyunCaptchaRegion:                                    settings.AliyunCaptchaRegion,
+		RecaptchaEnabled:                                       settings.RecaptchaEnabled,
+		RecaptchaSiteKey:                                       settings.RecaptchaSiteKey,
+		RecaptchaSecretKeyConfigured:                           settings.RecaptchaSecretKeyConfigured,
 		APIKeyACLTrustForwardedIP:                              settings.APIKeyACLTrustForwardedIP,
 		ForwardedClientIPHeaders:                               settings.ForwardedClientIPHeaders,
 		LinuxDoConnectEnabled:                                  settings.LinuxDoConnectEnabled,

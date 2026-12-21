@@ -69,6 +69,27 @@ func TestSettingService_GetPublicSettings_ExposesRegistrationEmailSuffixWhitelis
 	require.Equal(t, []string{"@example.com", "@foo.bar", "*.edu.cn"}, settings.RegistrationEmailSuffixWhitelist)
 }
 
+func TestSettingService_GetPublicSettings_ExposesRecaptchaPublicFieldsOnly(t *testing.T) {
+	repo := &settingPublicRepoStub{
+		values: map[string]string{
+			SettingKeyRecaptchaEnabled:   "true",
+			SettingKeyRecaptchaSiteKey:   "site-key",
+			SettingKeyRecaptchaSecretKey: "server-secret",
+		},
+	}
+	svc := NewSettingService(repo, &config.Config{})
+
+	settings, err := svc.GetPublicSettings(context.Background())
+	require.NoError(t, err)
+	require.True(t, settings.RecaptchaEnabled)
+	require.Equal(t, "site-key", settings.RecaptchaSiteKey)
+
+	payload, err := json.Marshal(settings)
+	require.NoError(t, err)
+	require.NotContains(t, string(payload), "server-secret")
+	require.NotContains(t, string(payload), "recaptcha_secret_key")
+}
+
 func TestSettingService_GetPublicSettings_ExposesTablePreferences(t *testing.T) {
 	repo := &settingPublicRepoStub{
 		values: map[string]string{

@@ -533,6 +533,7 @@ export interface ForgotPasswordRequest {
   turnstile_token?: string
   tencent_captcha_ticket?: string
   tencent_captcha_randstr?: string
+  recaptcha_token?: string
 }
 
 /**

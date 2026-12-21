@@ -23,6 +23,14 @@
     @expire="emit('expire')"
     @error="emit('error')"
   />
+  <RecaptchaWidget
+    v-else-if="recaptchaEnabled && recaptchaSiteKey"
+    ref="recaptchaRef"
+    :site-key="recaptchaSiteKey"
+    @verify="onRecaptchaVerify"
+    @expire="onRecaptchaExpire"
+    @error="onRecaptchaError"
+  />
 </template>
 
 <script setup lang="ts">
@@ -30,6 +38,7 @@ import { ref } from 'vue'
 import TurnstileWidget from '@/components/TurnstileWidget.vue'
 import TencentCaptchaGate from '@/components/TencentCaptchaGate.vue'
 import AliyunCaptchaWidget from '@/components/AliyunCaptchaWidget.vue'
+import RecaptchaWidget from '@/components/RecaptchaWidget.vue'
 
 // ActionCaptchaResult 动作触发式验证（腾讯/阿里云弹窗）的结果：
 // 腾讯 token=ticket、randstr 非空；阿里云 token=captchaVerifyParam、randstr 恒为空。
@@ -49,6 +58,8 @@ const props = defineProps<{
   aliyunSceneId?: string
   aliyunPrefix?: string
   aliyunRegion?: string
+  recaptchaEnabled?: boolean
+  recaptchaSiteKey?: string
 }>()
 
 const emit = defineEmits<{
@@ -60,11 +71,30 @@ const emit = defineEmits<{
 const turnstileRef = ref<InstanceType<typeof TurnstileWidget> | null>(null)
 const tencentRef = ref<InstanceType<typeof TencentCaptchaGate> | null>(null)
 const aliyunRef = ref<InstanceType<typeof AliyunCaptchaWidget> | null>(null)
+const recaptchaRef = ref<InstanceType<typeof RecaptchaWidget> | null>(null)
+const recaptchaToken = ref('')
+
+function onRecaptchaVerify(token: string): void {
+  recaptchaToken.value = token
+  emit('verify', token, '')
+}
+
+function onRecaptchaExpire(): void {
+  recaptchaToken.value = ''
+  emit('expire')
+}
+
+function onRecaptchaError(): void {
+  recaptchaToken.value = ''
+  emit('error')
+}
 
 function reset(): void {
   turnstileRef.value?.reset()
   tencentRef.value?.reset()
   aliyunRef.value?.reset()
+  recaptchaRef.value?.reset()
+  recaptchaToken.value = ''
 }
 
 // verifyAction 弹出当前启用的动作触发式验证码（腾讯/阿里云）并等待结果；
@@ -89,6 +119,12 @@ async function verifyAction(): Promise<ActionCaptchaResult | null> {
       emit('error')
       return null
     }
+  }
+  if (props.recaptchaEnabled && props.recaptchaSiteKey) {
+    // v2 checkbox tokens are obtained before the action starts and are sent
+    // once to the action endpoint, where Google consumes them.
+    if (!recaptchaToken.value) return null
+    return { token: recaptchaToken.value, randstr: '' }
   }
   return null
 }

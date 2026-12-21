@@ -18,6 +18,10 @@ const (
 	NonceTemplate = "__CSP_NONCE__"
 	// CloudflareInsightsDomain is the domain for Cloudflare Web Analytics
 	CloudflareInsightsDomain = "https://static.cloudflareinsights.com"
+	// GoogleRecaptchaDomain is the Google reCAPTCHA v2 script and iframe origin.
+	GoogleRecaptchaDomain = "https://www.google.com/recaptcha/"
+	// GoogleRecaptchaStaticDomain hosts the reCAPTCHA client-side assets.
+	GoogleRecaptchaStaticDomain = "https://www.gstatic.com/recaptcha/"
 	// TencentCaptchaDomain is the Tencent Captcha 2.0 Web SDK domain (Chinese mainland site).
 	TencentCaptchaDomain = "https://turing.captcha.qcloud.com"
 	// TencentCaptchaStaticDomain is the Tencent Captcha static asset domain.
@@ -57,6 +61,9 @@ var requiredCSPDirectiveValues = []struct {
 	// 因此这里只允许 'self' 不会使其他默认 DENY 的管理/API 页面可被嵌入。
 	{"frame-src", "'self'"},
 	{"script-src", CloudflareInsightsDomain},
+	{"script-src", GoogleRecaptchaDomain},
+	{"script-src", GoogleRecaptchaStaticDomain},
+	{"frame-src", GoogleRecaptchaDomain},
 	{"script-src", TencentCaptchaDomain},
 	{"frame-src", TencentCaptchaDomain},
 	{"style-src", TencentCaptchaStaticDomain},

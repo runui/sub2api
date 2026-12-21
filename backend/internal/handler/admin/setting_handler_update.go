@@ -71,6 +71,11 @@ type UpdateSettingsRequest struct {
 	AliyunCaptchaPrefix          string `json:"aliyun_captcha_prefix"`
 	AliyunCaptchaRegion          string `json:"aliyun_captcha_region"`
 
+	// Google reCAPTCHA v2 设置
+	RecaptchaEnabled   bool   `json:"recaptcha_enabled"`
+	RecaptchaSiteKey   string `json:"recaptcha_site_key"`
+	RecaptchaSecretKey string `json:"recaptcha_secret_key"`
+
 	// API Key IP 访问控制设置
 	APIKeyACLTrustForwardedIP *bool     `json:"api_key_acl_trust_forwarded_ip"`
 	ForwardedClientIPHeaders  *[]string `json:"forwarded_client_ip_headers"`
@@ -487,6 +492,7 @@ func settingsAuditRequest(req UpdateSettingsRequest) UpdateSettingsRequest {
 	req.TencentCaptchaCloudSecretID = strings.TrimSpace(req.TencentCaptchaCloudSecretID)
 	req.TencentCaptchaCloudSecretKey = strings.TrimSpace(req.TencentCaptchaCloudSecretKey)
 	req.AliyunCaptchaAccessKeySecret = strings.TrimSpace(req.AliyunCaptchaAccessKeySecret)
+	req.RecaptchaSecretKey = strings.TrimSpace(req.RecaptchaSecretKey)
 	return req
 }
 
@@ -632,6 +638,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 	req.TencentCaptchaAppSecretKey = strings.TrimSpace(req.TencentCaptchaAppSecretKey)
 	req.TencentCaptchaCloudSecretID = strings.TrimSpace(req.TencentCaptchaCloudSecretID)
 	req.TencentCaptchaCloudSecretKey = strings.TrimSpace(req.TencentCaptchaCloudSecretKey)
+	req.RecaptchaSecretKey = strings.TrimSpace(req.RecaptchaSecretKey)
 	if req.SMTPPort <= 0 {
 		req.SMTPPort = 587
 	}
@@ -665,14 +672,18 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 	if _, sent := sentFields["aliyun_captcha_enabled"]; !sent {
 		aliyunCaptchaEnabled = previousSettings.AliyunCaptchaEnabled
 	}
+	recaptchaEnabled := req.RecaptchaEnabled
+	if _, sent := sentFields["recaptcha_enabled"]; !sent {
+		recaptchaEnabled = previousSettings.RecaptchaEnabled
+	}
 	enabledCaptchaProviders := 0
-	for _, enabled := range []bool{turnstileEnabled, tencentCaptchaEnabled, aliyunCaptchaEnabled} {
+	for _, enabled := range []bool{turnstileEnabled, tencentCaptchaEnabled, aliyunCaptchaEnabled, recaptchaEnabled} {
 		if enabled {
 			enabledCaptchaProviders++
 		}
 	}
 	if enabledCaptchaProviders > 1 {
-		response.BadRequest(c, "Multiple captcha providers (Cloudflare Turnstile / Tencent Captcha / Aliyun Captcha) cannot be enabled at the same time")
+		response.BadRequest(c, "Multiple captcha providers (Cloudflare Turnstile / Tencent Captcha / Aliyun Captcha / Google reCAPTCHA) cannot be enabled at the same time")
 		return
 	}
 	// 阿里云地域 normalize：未发送保留已存值，非法值一律按中国内地落库
@@ -791,6 +802,34 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 				response.ErrorFrom(c, err)
 				return
 			}
+		}
+	}
+
+	// Google reCAPTCHA v2 参数验证
+	if recaptchaEnabled {
+		if _, sent := sentFields["recaptcha_site_key"]; !sent {
+			req.RecaptchaSiteKey = previousSettings.RecaptchaSiteKey
+		}
+		if req.RecaptchaSiteKey == "" {
+			response.BadRequest(c, "Google reCAPTCHA Site Key is required when enabled")
+			return
+		}
+		if req.RecaptchaSecretKey == "" {
+			if previousSettings.RecaptchaSecretKey == "" {
+				response.BadRequest(c, "Google reCAPTCHA Secret Key is required when enabled")
+				return
+			}
+			req.RecaptchaSecretKey = previousSettings.RecaptchaSecretKey
+		}
+	}
+	if req.RecaptchaSecretKey != "" && previousSettings.RecaptchaSecretKey != req.RecaptchaSecretKey {
+		if h.recaptchaService == nil {
+			response.ErrorFrom(c, service.ErrRecaptchaNotConfigured)
+			return
+		}
+		if err := h.recaptchaService.ValidateSecretKey(c.Request.Context(), req.RecaptchaSecretKey); err != nil {
+			response.ErrorFrom(c, err)
+			return
 		}
 	}
 
@@ -1571,6 +1610,9 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		AliyunCaptchaSceneID:                req.AliyunCaptchaSceneID,
 		AliyunCaptchaPrefix:                 req.AliyunCaptchaPrefix,
 		AliyunCaptchaRegion:                 req.AliyunCaptchaRegion,
+		RecaptchaEnabled:                    req.RecaptchaEnabled,
+		RecaptchaSiteKey:                    req.RecaptchaSiteKey,
+		RecaptchaSecretKey:                  req.RecaptchaSecretKey,
 		APIKeyACLTrustForwardedIP: func() bool {
 			if req.APIKeyACLTrustForwardedIP != nil {
 				return *req.APIKeyACLTrustForwardedIP
@@ -2240,6 +2282,9 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		AliyunCaptchaSceneID:                                   updatedSettings.AliyunCaptchaSceneID,
 		AliyunCaptchaPrefix:                                    updatedSettings.AliyunCaptchaPrefix,
 		AliyunCaptchaRegion:                                    updatedSettings.AliyunCaptchaRegion,
+		RecaptchaEnabled:                                       updatedSettings.RecaptchaEnabled,
+		RecaptchaSiteKey:                                       updatedSettings.RecaptchaSiteKey,
+		RecaptchaSecretKeyConfigured:                           updatedSettings.RecaptchaSecretKeyConfigured,
 		APIKeyACLTrustForwardedIP:                              updatedSettings.APIKeyACLTrustForwardedIP,
 		ForwardedClientIPHeaders:                               updatedSettings.ForwardedClientIPHeaders,
 		LinuxDoConnectEnabled:                                  updatedSettings.LinuxDoConnectEnabled,
