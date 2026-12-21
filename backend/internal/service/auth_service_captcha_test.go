@@ -64,6 +64,45 @@ func TestVerifyCaptchaUsesTencentWhenEnabled(t *testing.T) {
 	require.Equal(t, 1, verifier.calls)
 }
 
+func TestVerifyCaptchaUsesRecaptchaWhenEnabled(t *testing.T) {
+	settings := map[string]string{
+		SettingKeyRecaptchaEnabled:   "true",
+		SettingKeyRecaptchaSiteKey:   "site-key",
+		SettingKeyRecaptchaSecretKey: "secret-key",
+	}
+	verifier := &recaptchaVerifierStub{response: &RecaptchaVerifyResponse{Success: true}}
+	svc := newAuthServiceForCaptchaTest(settings, false, nil, nil)
+	svc.SetRecaptchaService(NewRecaptchaService(verifier))
+
+	err := svc.VerifyCaptcha(context.Background(), CaptchaProof{
+		RecaptchaToken: "recaptcha-token",
+	}, "203.0.113.10")
+
+	require.NoError(t, err)
+	require.Equal(t, 1, verifier.calls)
+	require.Equal(t, "secret-key", verifier.secret)
+	require.Equal(t, "recaptcha-token", verifier.token)
+	require.Equal(t, "203.0.113.10", verifier.remoteIP)
+}
+
+func TestVerifyActionCaptchaIfEnabledUsesRecaptcha(t *testing.T) {
+	settings := map[string]string{
+		SettingKeyRecaptchaEnabled:   "true",
+		SettingKeyRecaptchaSiteKey:   "site-key",
+		SettingKeyRecaptchaSecretKey: "secret-key",
+	}
+	verifier := &recaptchaVerifierStub{response: &RecaptchaVerifyResponse{Success: true}}
+	svc := newAuthServiceForCaptchaTest(settings, false, nil, nil)
+	svc.SetRecaptchaService(NewRecaptchaService(verifier))
+
+	err := svc.VerifyActionCaptchaIfEnabled(context.Background(), CaptchaProof{
+		RecaptchaToken: "recaptcha-token",
+	}, "203.0.113.10")
+
+	require.NoError(t, err)
+	require.Equal(t, 1, verifier.calls)
+}
+
 func TestVerifyCaptchaRejectsDirtyDoubleEnabledSettings(t *testing.T) {
 	settings := tencentCaptchaSettings()
 	settings[SettingKeyTurnstileEnabled] = "true"

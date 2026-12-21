@@ -29,6 +29,8 @@
         :aliyun-scene-id="aliyunCaptchaSceneId"
         :aliyun-prefix="aliyunCaptchaPrefix"
         :aliyun-region="aliyunCaptchaRegion"
+        :recaptcha-enabled="recaptchaEnabled"
+        :recaptcha-site-key="recaptchaSiteKey"
         @verify="onTurnstileVerify"
         @expire="onTurnstileExpire"
         @error="onTurnstileError"
@@ -54,7 +56,7 @@
         :data-testid="`${testIdPrefix}-create-account-send-code`"
         type="button"
         class="btn btn-secondary shrink-0"
-        :disabled="isSubmitting || isSendingCode || countdown > 0 || !email.trim() || (turnstileEnabled && !turnstileToken)"
+        :disabled="isSubmitting || isSendingCode || countdown > 0 || !email.trim() || (checkboxCaptchaEnabled && !turnstileToken)"
         @click="handleSendCode"
       >
         {{
@@ -85,7 +87,7 @@
       :data-testid="`${testIdPrefix}-create-account-submit`"
       type="button"
       class="btn btn-primary w-full"
-      :disabled="isSubmitting || !email.trim() || password.length < 6 || (invitationCodeEnabled && !invitationCode.trim()) || (turnstileEnabled && !turnstileToken)"
+      :disabled="isSubmitting || !email.trim() || password.length < 6 || (invitationCodeEnabled && !invitationCode.trim()) || (checkboxCaptchaEnabled && !turnstileToken)"
       @click="handleSubmit"
     >
       {{ isSubmitting ? t('common.processing') : t('auth.createAccount') }}
@@ -115,6 +117,7 @@ export type PendingOAuthCreateAccountPayload = {
   turnstileToken?: string
   tencentCaptchaTicket?: string
   tencentCaptchaRandstr?: string
+  recaptchaToken?: string
   invitationCode?: string
 }
 
@@ -151,6 +154,11 @@ const aliyunCaptchaEnabled = ref(false)
 const aliyunCaptchaSceneId = ref('')
 const aliyunCaptchaPrefix = ref('')
 const aliyunCaptchaRegion = ref('cn')
+const recaptchaEnabled = ref(false)
+const recaptchaSiteKey = ref('')
+const recaptchaReady = computed(
+  () => recaptchaEnabled.value && Boolean(recaptchaSiteKey.value)
+)
 const turnstileToken = ref('')
 const tencentCaptchaRandstr = ref('')
 const turnstileRef = ref<InstanceType<typeof TurnstileWidget> | null>(null)
@@ -168,7 +176,14 @@ const actionCaptchaEnabled = computed(
 )
 const captchaEnabled = computed(
   () =>
-    (turnstileEnabled.value && Boolean(turnstileSiteKey.value)) || actionCaptchaEnabled.value
+    (turnstileEnabled.value && Boolean(turnstileSiteKey.value)) ||
+    recaptchaReady.value ||
+    actionCaptchaEnabled.value
+)
+const checkboxCaptchaEnabled = computed(
+  () =>
+    (turnstileEnabled.value && Boolean(turnstileSiteKey.value)) ||
+    recaptchaReady.value
 )
 
 let countdownTimer: ReturnType<typeof setInterval> | null = null
@@ -272,7 +287,7 @@ async function handleSendCode() {
     return
   }
 
-  if (turnstileEnabled.value && !turnstileToken.value) {
+  if (checkboxCaptchaEnabled.value && !turnstileToken.value) {
     sendCodeError.value = t('auth.completeVerification')
     return
   }
@@ -291,7 +306,8 @@ async function handleSendCode() {
       turnstile_token:
         turnstileEnabled.value || aliyunCaptchaEnabled.value ? turnstileToken.value : undefined,
       tencent_captcha_ticket: tencentCaptchaEnabled.value ? turnstileToken.value : undefined,
-      tencent_captcha_randstr: tencentCaptchaEnabled.value ? tencentCaptchaRandstr.value : undefined
+      tencent_captcha_randstr: tencentCaptchaEnabled.value ? tencentCaptchaRandstr.value : undefined,
+      recaptcha_token: recaptchaReady.value ? turnstileToken.value : undefined
     })
     if (disposed) return
     sendCodeSuccess.value = true
@@ -315,7 +331,7 @@ async function handleSubmit() {
   // Turnstile 票据一次性：发送验证码已消耗上一枚，reset 后要等新票据回调。
   // 缺票时不能提交——create-account 端点会校验验证码，空 token 直接被判失败。
   // 表单的隐式提交（输入框回车）绕得过按钮的 disabled，所以这里必须再挡一次。
-  if (turnstileEnabled.value && !turnstileToken.value) {
+  if (checkboxCaptchaEnabled.value && !turnstileToken.value) {
     sendCodeError.value = t('auth.completeVerification')
     return
   }
@@ -336,6 +352,9 @@ async function handleSubmit() {
           tencentCaptchaTicket: turnstileToken.value,
           tencentCaptchaRandstr: tencentCaptchaRandstr.value
         }
+      : {}),
+    ...(recaptchaReady.value && turnstileToken.value
+      ? { recaptchaToken: turnstileToken.value }
       : {}),
     invitationCode: invitationCode.value.trim() || undefined
   })
@@ -362,6 +381,8 @@ onMounted(async () => {
     aliyunCaptchaSceneId.value = settings.aliyun_captcha_scene_id || ''
     aliyunCaptchaPrefix.value = settings.aliyun_captcha_prefix || ''
     aliyunCaptchaRegion.value = settings.aliyun_captcha_region || 'cn'
+    recaptchaEnabled.value = settings.recaptcha_enabled === true
+    recaptchaSiteKey.value = settings.recaptcha_site_key || ''
   } catch {
     invitationCodeEnabled.value = false
     turnstileEnabled.value = false

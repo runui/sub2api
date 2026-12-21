@@ -417,6 +417,40 @@ describe('PendingOAuthCreateAccountForm', () => {
     ])
   })
 
+  it('sends the reCAPTCHA token in its dedicated field', async () => {
+    getPublicSettings.mockResolvedValue({
+      recaptcha_enabled: true,
+      recaptcha_site_key: 'site-key'
+    })
+    sendPendingOAuthVerifyCode.mockResolvedValue({ message: 'sent', countdown: 60 })
+
+    const wrapper = mount(PendingOAuthCreateAccountForm, {
+      props: {
+        testIdPrefix: 'oidc',
+        initialEmail: 'user@example.com',
+        isSubmitting: false
+      },
+      global: {
+        stubs: {
+          TurnstileWidget: {
+            template: '<button data-testid="recaptcha-verify" @click="$emit(\'verify\', \'recaptcha-token\')">verify</button>',
+            methods: { reset: vi.fn() }
+          }
+        }
+      }
+    })
+
+    await flushPromises()
+    await wrapper.get('[data-testid="recaptcha-verify"]').trigger('click')
+    await wrapper.get('[data-testid="oidc-create-account-send-code"]').trigger('click')
+    await flushPromises()
+
+    expect(sendPendingOAuthVerifyCode).toHaveBeenCalledWith({
+      email: 'user@example.com',
+      recaptcha_token: 'recaptcha-token'
+    })
+  })
+
   it('blocks submit again after sending a verify code consumes the turnstile proof', async () => {
     getPublicSettings.mockResolvedValue({
       turnstile_enabled: true,

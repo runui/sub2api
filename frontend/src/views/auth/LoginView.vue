@@ -91,6 +91,8 @@
             :aliyun-scene-id="aliyunCaptchaSceneId"
             :aliyun-prefix="aliyunCaptchaPrefix"
             :aliyun-region="aliyunCaptchaRegion"
+            :recaptcha-enabled="recaptchaEnabled"
+            :recaptcha-site-key="recaptchaSiteKey"
             @verify="onTurnstileVerify"
             @expire="onTurnstileExpire"
             @error="onTurnstileError"
@@ -100,7 +102,7 @@
         <!-- Submit Button -->
         <button
           type="submit"
-          :disabled="authActionDisabled || (turnstileEnabled && !turnstileToken)"
+          :disabled="authActionDisabled || (checkboxCaptchaEnabled && !turnstileToken)"
           class="btn btn-primary w-full"
         >
           <svg
@@ -280,6 +282,11 @@ const aliyunCaptchaEnabled = ref<boolean>(false)
 const aliyunCaptchaSceneId = ref<string>('')
 const aliyunCaptchaPrefix = ref<string>('')
 const aliyunCaptchaRegion = ref<string>('cn')
+const recaptchaEnabled = ref<boolean>(false)
+const recaptchaSiteKey = ref<string>('')
+const recaptchaReady = computed(
+  () => recaptchaEnabled.value && Boolean(recaptchaSiteKey.value)
+)
 const linuxdoOAuthEnabled = ref<boolean>(false)
 const dingtalkOAuthEnabled = ref<boolean>(false)
 const wechatOAuthEnabled = ref<boolean>(false)
@@ -316,7 +323,14 @@ const actionCaptchaEnabled = computed(
 )
 const captchaEnabled = computed(
   () =>
-    (turnstileEnabled.value && Boolean(turnstileSiteKey.value)) || actionCaptchaEnabled.value
+    (turnstileEnabled.value && Boolean(turnstileSiteKey.value)) ||
+    recaptchaReady.value ||
+    actionCaptchaEnabled.value
+)
+const checkboxCaptchaEnabled = computed(
+  () =>
+    (turnstileEnabled.value && Boolean(turnstileSiteKey.value)) ||
+    recaptchaReady.value
 )
 
 // 2FA state
@@ -392,6 +406,8 @@ onMounted(async () => {
     aliyunCaptchaSceneId.value = settings.aliyun_captcha_scene_id || ''
     aliyunCaptchaPrefix.value = settings.aliyun_captcha_prefix || ''
     aliyunCaptchaRegion.value = settings.aliyun_captcha_region || 'cn'
+    recaptchaEnabled.value = settings.recaptcha_enabled === true
+    recaptchaSiteKey.value = settings.recaptcha_site_key || ''
     linuxdoOAuthEnabled.value = settings.linuxdo_oauth_enabled
     dingtalkOAuthEnabled.value = settings.dingtalk_oauth_enabled ?? false
     wechatOAuthEnabled.value = isWeChatWebOAuthEnabled(settings)
@@ -550,7 +566,7 @@ function validateForm(): boolean {
   }
 
   // Turnstile validation
-  if (turnstileEnabled.value && !turnstileToken.value) {
+  if (checkboxCaptchaEnabled.value && !turnstileToken.value) {
     errors.turnstile = t('auth.completeVerification')
     isValid = false
   }
@@ -582,6 +598,7 @@ async function handleLogin(): Promise<void> {
       password: formData.password,
       turnstile_token:
         turnstileEnabled.value || aliyunCaptchaEnabled.value ? turnstileToken.value : undefined,
+      recaptcha_token: recaptchaReady.value ? turnstileToken.value : undefined,
       tencent_captcha_ticket: tencentCaptchaEnabled.value ? turnstileToken.value : undefined,
       tencent_captcha_randstr: tencentCaptchaEnabled.value
         ? tencentCaptchaRandstr.value
@@ -630,7 +647,7 @@ async function handlePasskeyLogin(): Promise<void> {
   passkeyLoading.value = true
   try {
     let proof: ActionCaptchaRequestProof | undefined
-    if (actionCaptchaEnabled.value) {
+    if (actionCaptchaEnabled.value || recaptchaReady.value) {
       const result = await turnstileRef.value?.verifyAction()
       if (!result) return
       proof = tencentCaptchaEnabled.value
@@ -638,7 +655,9 @@ async function handlePasskeyLogin(): Promise<void> {
             tencent_captcha_ticket: result.token,
             tencent_captcha_randstr: result.randstr
           }
-        : { turnstile_token: result.token }
+        : recaptchaReady.value
+          ? { recaptcha_token: result.token }
+          : { turnstile_token: result.token }
     }
 
     await authStore.loginWithPasskey(proof)
@@ -653,7 +672,7 @@ async function handlePasskeyLogin(): Promise<void> {
     errorMessage.value = extractI18nErrorMessage(error, t, 'auth.errors', fallback)
     appStore.showError(errorMessage.value)
   } finally {
-    if (actionCaptchaEnabled.value) {
+    if (actionCaptchaEnabled.value || recaptchaReady.value) {
       resetCaptchaProof()
     }
     passkeyLoading.value = false
@@ -663,7 +682,9 @@ async function handlePasskeyLogin(): Promise<void> {
 async function handleOAuthStart(request: OAuthLoginStart): Promise<void> {
   if (authActionDisabled.value) return
 
-  if (!actionCaptchaEnabled.value) {
+  // Turnstile keeps its existing OAuth behavior. Tencent, Aliyun, and
+  // reCAPTCHA use the POST endpoint so their action proof is verified first.
+  if (!actionCaptchaEnabled.value && !recaptchaReady.value) {
     window.location.href = buildOAuthLoginStartURL(request)
     return
   }
@@ -680,7 +701,9 @@ async function handleOAuthStart(request: OAuthLoginStart): Promise<void> {
             tencent_captcha_ticket: proof.token,
             tencent_captcha_randstr: proof.randstr
           }
-        : { turnstile_token: proof.token }
+        : recaptchaReady.value
+          ? { recaptcha_token: proof.token }
+          : { turnstile_token: proof.token }
     )
     window.location.href = result.authorize_url
   } catch (error: unknown) {

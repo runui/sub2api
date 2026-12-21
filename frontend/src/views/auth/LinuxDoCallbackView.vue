@@ -680,8 +680,9 @@ async function handleCreateAccount(payload: PendingOAuthCreateAccountPayload) {
     const { data } = await apiClient.post<LinuxDoPendingActionResponse>('/auth/oauth/pending/create-account', {
       email: payload.email,
       password: payload.password,
-      verify_code: payload.verifyCode || undefined,
-      ...(payload.turnstileToken ? { turnstile_token: payload.turnstileToken } : {}),
+        verify_code: payload.verifyCode || undefined,
+        ...(payload.turnstileToken ? { turnstile_token: payload.turnstileToken } : {}),
+        ...(payload.recaptchaToken ? { recaptcha_token: payload.recaptchaToken } : {}),
       ...(payload.tencentCaptchaTicket
         ? {
             tencent_captcha_ticket: payload.tencentCaptchaTicket,

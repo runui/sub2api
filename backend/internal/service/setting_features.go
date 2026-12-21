@@ -489,11 +489,20 @@ type AliyunCaptchaConfig struct {
 	Region          string
 }
 
+// RecaptchaConfig contains the public site key and private server secret for
+// Google reCAPTCHA v2. The secret is never returned by public settings APIs.
+type RecaptchaConfig struct {
+	Enabled   bool
+	SiteKey   string
+	SecretKey string
+}
+
 type CaptchaProviderConfig struct {
 	TurnstileEnabled   bool
 	TurnstileSecretKey string
 	Tencent            TencentCaptchaConfig
 	Aliyun             AliyunCaptchaConfig
+	Recaptcha          RecaptchaConfig
 }
 
 func (s *SettingService) GetCaptchaProviderConfig(ctx context.Context) (CaptchaProviderConfig, error) {
@@ -511,6 +520,9 @@ func (s *SettingService) GetCaptchaProviderConfig(ctx context.Context) (CaptchaP
 		SettingKeyAliyunCaptchaAccessKeySecret,
 		SettingKeyAliyunCaptchaSceneID,
 		SettingKeyAliyunCaptchaRegion,
+		SettingKeyRecaptchaEnabled,
+		SettingKeyRecaptchaSiteKey,
+		SettingKeyRecaptchaSecretKey,
 	})
 	if err != nil {
 		return CaptchaProviderConfig{}, fmt.Errorf("read captcha provider settings: %w", err)
@@ -532,6 +544,11 @@ func (s *SettingService) GetCaptchaProviderConfig(ctx context.Context) (CaptchaP
 			AccessKeySecret: values[SettingKeyAliyunCaptchaAccessKeySecret],
 			SceneID:         values[SettingKeyAliyunCaptchaSceneID],
 			Region:          normalizeAliyunCaptchaRegion(values[SettingKeyAliyunCaptchaRegion]),
+		},
+		Recaptcha: RecaptchaConfig{
+			Enabled:   values[SettingKeyRecaptchaEnabled] == "true",
+			SiteKey:   values[SettingKeyRecaptchaSiteKey],
+			SecretKey: values[SettingKeyRecaptchaSecretKey],
 		},
 	}, nil
 }

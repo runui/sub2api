@@ -98,7 +98,7 @@ func newEmailOTPFixture(t *testing.T) *emailOTPFixture {
 	}))
 	userSvc := service.NewUserService(users, settings, nil, nil)
 	totpSvc := service.NewTotpService(users, otpTestEncryptor{}, repository.NewTotpCache(rdb), settingSvc, email, queue)
-	authSvc := service.ProvideAuthService(client, users, repository.NewRedeemCodeRepository(client), repository.NewRefreshTokenCache(rdb), cfg, settingSvc, email, nil, nil, nil, queue, cache, nil, nil, nil, nil, nil)
+	authSvc := service.ProvideAuthService(client, users, repository.NewRedeemCodeRepository(client), repository.NewRefreshTokenCache(rdb), cfg, settingSvc, email, nil, nil, nil, nil, queue, cache, nil, nil, nil, nil, nil)
 	auth := handler.NewAuthHandler(cfg, authSvc, userSvc, settingSvc, nil, nil, totpSvc, nil)
 	admin := adminhandler.NewSettingHandler(settingSvc, email, nil, nil, nil, nil, nil)
 	router := gin.New()

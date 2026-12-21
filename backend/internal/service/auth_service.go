@@ -81,6 +81,7 @@ type AuthService struct {
 	turnstileService      *TurnstileService
 	tencentCaptchaService *TencentCaptchaService
 	aliyunCaptchaService  *AliyunCaptchaService
+	recaptchaService      *RecaptchaService
 	emailQueueService     *EmailQueueService
 	emailOTPCache         EmailOTPCache
 	promoService          *PromoService
@@ -95,6 +96,7 @@ type CaptchaProof struct {
 	TurnstileToken string
 	TencentTicket  string
 	TencentRandstr string
+	RecaptchaToken string
 }
 
 // MCPGrantRevoker revokes MCP authorizations, which outlive browser sessions.
@@ -159,6 +161,10 @@ func (s *AuthService) SetTencentCaptchaService(tencentCaptchaService *TencentCap
 
 func (s *AuthService) SetAliyunCaptchaService(aliyunCaptchaService *AliyunCaptchaService) {
 	s.aliyunCaptchaService = aliyunCaptchaService
+}
+
+func (s *AuthService) SetRecaptchaService(recaptchaService *RecaptchaService) {
+	s.recaptchaService = recaptchaService
 }
 
 func (s *AuthService) SetMCPGrantRevoker(revoker MCPGrantRevoker) {
@@ -336,7 +342,8 @@ func (s *AuthService) VerifyCaptcha(ctx context.Context, proof CaptchaProof, rem
 	turnstileEnabled := providerConfig.TurnstileEnabled
 	tencentEnabled := providerConfig.Tencent.Enabled
 	aliyunEnabled := providerConfig.Aliyun.Enabled
-	if captchaProvidersConflict(turnstileEnabled, tencentEnabled, aliyunEnabled) {
+	recaptchaEnabled := providerConfig.Recaptcha.Enabled
+	if captchaProvidersConflict(turnstileEnabled, tencentEnabled, aliyunEnabled, recaptchaEnabled) {
 		return ErrCaptchaProviderConflict
 	}
 	if tencentEnabled {
@@ -356,6 +363,12 @@ func (s *AuthService) VerifyCaptcha(ctx context.Context, proof CaptchaProof, rem
 			return ErrTurnstileNotConfigured
 		}
 		return s.turnstileService.VerifyTokenWithSecret(ctx, providerConfig.TurnstileSecretKey, proof.TurnstileToken, remoteIP)
+	}
+	if recaptchaEnabled {
+		if s.recaptchaService == nil {
+			return ErrRecaptchaNotConfigured
+		}
+		return s.recaptchaService.VerifyToken(ctx, providerConfig.Recaptcha.SecretKey, proof.RecaptchaToken, remoteIP)
 	}
 	if required {
 		return ErrTurnstileNotConfigured
@@ -388,10 +401,11 @@ func (s *AuthService) VerifyActionCaptchaIfEnabled(ctx context.Context, proof Ca
 	}
 	tencentEnabled := providerConfig.Tencent.Enabled
 	aliyunEnabled := providerConfig.Aliyun.Enabled
-	if !tencentEnabled && !aliyunEnabled {
+	recaptchaEnabled := providerConfig.Recaptcha.Enabled
+	if !tencentEnabled && !aliyunEnabled && !recaptchaEnabled {
 		return nil
 	}
-	if captchaProvidersConflict(providerConfig.TurnstileEnabled, tencentEnabled, aliyunEnabled) {
+	if captchaProvidersConflict(providerConfig.TurnstileEnabled, tencentEnabled, aliyunEnabled, recaptchaEnabled) {
 		return ErrCaptchaProviderConflict
 	}
 	if aliyunEnabled {
@@ -399,6 +413,12 @@ func (s *AuthService) VerifyActionCaptchaIfEnabled(ctx context.Context, proof Ca
 			return ErrAliyunCaptchaNotConfigured
 		}
 		return s.aliyunCaptchaService.VerifyParamWithConfig(ctx, providerConfig.Aliyun, proof.TurnstileToken)
+	}
+	if recaptchaEnabled {
+		if s.recaptchaService == nil {
+			return ErrRecaptchaNotConfigured
+		}
+		return s.recaptchaService.VerifyToken(ctx, providerConfig.Recaptcha.SecretKey, proof.RecaptchaToken, remoteIP)
 	}
 	if s.tencentCaptchaService == nil {
 		return ErrTencentCaptchaNotConfigured

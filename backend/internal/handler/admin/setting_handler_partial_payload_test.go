@@ -133,6 +133,40 @@ func TestUpdateSettingsRetainsStoredTencentCaptchaCredentialsWhenInputsEmpty(t *
 	require.Equal(t, "stored-cloud-secret-key", repo.values[service.SettingKeyTencentCaptchaCloudSecretKey])
 }
 
+func TestUpdateSettingsRetainsStoredRecaptchaSecretWhenInputEmpty(t *testing.T) {
+	h, repo := newStepUpSwitchTestHandler(t, map[string]string{
+		service.SettingKeyRecaptchaEnabled:   "true",
+		service.SettingKeyRecaptchaSiteKey:   "stored-site-key",
+		service.SettingKeyRecaptchaSecretKey: "stored-secret-key",
+	})
+
+	rec := doUpdateSettings(t, h, map[string]any{
+		"recaptcha_enabled":    true,
+		"recaptcha_site_key":   "stored-site-key",
+		"recaptcha_secret_key": "",
+	}, nil)
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, "stored-secret-key", repo.values[service.SettingKeyRecaptchaSecretKey])
+}
+
+func TestUpdateSettingsRetainsRecaptchaSecretWhenProviderIsDisabled(t *testing.T) {
+	h, repo := newStepUpSwitchTestHandler(t, map[string]string{
+		service.SettingKeyRecaptchaEnabled:   "true",
+		service.SettingKeyRecaptchaSiteKey:   "stored-site-key",
+		service.SettingKeyRecaptchaSecretKey: "stored-secret-key",
+	})
+
+	rec := doUpdateSettings(t, h, map[string]any{
+		"recaptcha_enabled":  false,
+		"recaptcha_site_key": "",
+	}, nil)
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, "false", repo.values[service.SettingKeyRecaptchaEnabled])
+	require.Equal(t, "stored-secret-key", repo.values[service.SettingKeyRecaptchaSecretKey])
+}
+
 // 天御站点决定前端加载哪个 SDK 与服务端打哪个接入点，两端必须一致。
 // 部分载荷把它重置回中国站，会让已配国际站的部署在下一次任意保存后整体失效。
 func TestUpdateSettingsPartialPayloadKeepsTencentCaptchaRegion(t *testing.T) {

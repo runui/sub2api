@@ -2062,7 +2062,7 @@
                     {{ t("admin.settings.captcha.provider") }}
                   </label>
                   <div
-                    class="grid grid-cols-3 gap-2 rounded-lg bg-gray-100 p-1 dark:bg-dark-700"
+                    class="grid grid-cols-4 gap-2 rounded-lg bg-gray-100 p-1 dark:bg-dark-700"
                   >
                     <button
                       type="button"
@@ -2102,6 +2102,19 @@
                       @click="selectCaptchaProvider('aliyun')"
                     >
                       {{ t("admin.settings.captcha.providerAliyun") }}
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="captcha-provider-recaptcha"
+                      class="inline-flex items-center justify-center gap-2 rounded-md px-3 py-2 text-sm font-medium transition"
+                      :class="
+                        captchaProviderSelection === 'recaptcha'
+                          ? 'bg-white text-primary-700 shadow-sm dark:bg-dark-800 dark:text-primary-300'
+                          : 'text-gray-600 hover:text-gray-900 dark:text-dark-300 dark:hover:text-white'
+                      "
+                      @click="selectCaptchaProvider('recaptcha')"
+                    >
+                      {{ t("admin.settings.captcha.providerRecaptcha") }}
                     </button>
                   </div>
                 </div>
@@ -2307,7 +2320,7 @@
                 </div>
 
                 <!-- Aliyun Captcha 2.0 fields -->
-                <div v-else class="grid grid-cols-1 gap-6">
+                <div v-else-if="captchaProviderSelection === 'aliyun'" class="grid grid-cols-1 gap-6">
                   <div class="grid grid-cols-1 gap-6 sm:grid-cols-2">
                     <div>
                       <label
@@ -2364,6 +2377,7 @@
                       </p>
                     </div>
                   </div>
+
                   <div>
                     <label
                       class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300"
@@ -2419,6 +2433,51 @@
                       }}
                     </p>
                   </div>
+                </div>
+
+                <!-- Google reCAPTCHA v2 fields -->
+                <div v-else class="grid grid-cols-1 gap-6">
+                  <div>
+                    <label class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
+                      {{ t("admin.settings.recaptcha.siteKey") }}
+                    </label>
+                    <input
+                      v-model="form.recaptcha_site_key"
+                      type="text"
+                      autocomplete="off"
+                      class="input font-mono text-sm"
+                      placeholder="6Lc..."
+                    />
+                    <p class="mt-1.5 text-xs text-gray-500 dark:text-gray-400">
+                      {{ t("admin.settings.recaptcha.siteKeyHint") }}
+                      <a
+                        href="https://www.google.com/recaptcha/admin"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        class="text-primary-600 hover:text-primary-500"
+                      >{{ t("admin.settings.recaptcha.console") }}</a>
+                    </p>
+                  </div>
+                  <div>
+                    <label class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
+                      {{ t("admin.settings.recaptcha.secretKey") }}
+                    </label>
+                    <input
+                      v-model="form.recaptcha_secret_key"
+                      type="password"
+                      autocomplete="new-password"
+                      class="input font-mono text-sm"
+                      :placeholder="t('admin.settings.recaptcha.keepExisting')"
+                    />
+                    <p class="mt-1.5 text-xs text-gray-500 dark:text-gray-400">
+                      {{ form.recaptcha_secret_key_configured
+                        ? t("admin.settings.recaptcha.secretKeyConfiguredHint")
+                        : t("admin.settings.recaptcha.secretKeyHint") }}
+                    </p>
+                  </div>
+                  <p class="text-xs text-gray-500 dark:text-gray-400">
+                    {{ t("admin.settings.recaptcha.v2Hint") }}
+                  </p>
                 </div>
               </div>
             </div>
@@ -9754,6 +9813,7 @@ type SettingsForm = Omit<
   tencent_captcha_cloud_secret_id: string;
   tencent_captcha_cloud_secret_key: string;
   aliyun_captcha_access_key_secret: string;
+  recaptcha_secret_key: string;
   linuxdo_connect_client_secret: string;
   dingtalk_connect_client_secret: string;
   wechat_connect_app_secret: string;
@@ -9920,6 +9980,10 @@ const form = reactive<SettingsForm>({
   aliyun_captcha_scene_id: "",
   aliyun_captcha_prefix: "",
   aliyun_captcha_region: "cn",
+  recaptcha_enabled: false,
+  recaptcha_site_key: "",
+  recaptcha_secret_key: "",
+  recaptcha_secret_key_configured: false,
   api_key_acl_trust_forwarded_ip: true,
   forwarded_client_ip_headers: [],
   // LinuxDo Connect OAuth 登录
@@ -10099,9 +10163,9 @@ const form = reactive<SettingsForm>({
   allow_user_view_error_requests: false,
 });
 
-// 人机验证 UI 状态：单卡片「总开关 + 服务商单选」，落库仍是三个独立
+// 人机验证 UI 状态：单卡片「总开关 + 服务商单选」，落库仍是独立的
 // enabled 键（与上游一致），由下面的映射保证同一时间至多一家启用。
-type CaptchaProviderSelection = "turnstile" | "tencent" | "aliyun";
+type CaptchaProviderSelection = "turnstile" | "tencent" | "aliyun" | "recaptcha";
 
 const captchaProviderSelection = ref<CaptchaProviderSelection>("turnstile");
 
@@ -10109,6 +10173,7 @@ function applyCaptchaSelection(provider: CaptchaProviderSelection | null): void 
   form.turnstile_enabled = provider === "turnstile";
   form.tencent_captcha_enabled = provider === "tencent";
   form.aliyun_captcha_enabled = provider === "aliyun";
+  form.recaptcha_enabled = provider === "recaptcha";
 }
 
 // Keep the settings API representation as user IDs; the selector displays emails.
@@ -10128,7 +10193,8 @@ const captchaMasterEnabled = computed({
   get: () =>
     form.turnstile_enabled ||
     form.tencent_captcha_enabled ||
-    form.aliyun_captcha_enabled,
+    form.aliyun_captcha_enabled ||
+    form.recaptcha_enabled,
   set: (enabled: boolean) =>
     applyCaptchaSelection(enabled ? captchaProviderSelection.value : null),
 });
@@ -10159,6 +10225,8 @@ function syncCaptchaProviderSelection(): void {
     captchaProviderSelection.value = "tencent";
   } else if (form.aliyun_captcha_enabled) {
     captchaProviderSelection.value = "aliyun";
+  } else if (form.recaptcha_enabled) {
+    captchaProviderSelection.value = "recaptcha";
   } else if (form.turnstile_enabled) {
     captchaProviderSelection.value = "turnstile";
   }
@@ -11246,6 +11314,7 @@ async function loadSettings() {
     form.smtp_password = "";
     smtpPasswordManuallyEdited.value = false;
     form.turnstile_secret_key = "";
+    form.recaptcha_secret_key = "";
     form.tencent_captcha_app_secret_key = "";
     form.tencent_captcha_cloud_secret_id = "";
     form.tencent_captcha_cloud_secret_key = "";
@@ -11675,7 +11744,10 @@ async function saveSettings() {
         form.aliyun_captcha_access_key_secret || undefined,
       aliyun_captcha_scene_id: form.aliyun_captcha_scene_id,
       aliyun_captcha_prefix: form.aliyun_captcha_prefix,
-      aliyun_captcha_region: form.aliyun_captcha_region,
+       aliyun_captcha_region: form.aliyun_captcha_region,
+       recaptcha_enabled: form.recaptcha_enabled,
+       recaptcha_site_key: form.recaptcha_site_key,
+       recaptcha_secret_key: form.recaptcha_secret_key || undefined,
       api_key_acl_trust_forwarded_ip: form.api_key_acl_trust_forwarded_ip,
       forwarded_client_ip_headers: form.forwarded_client_ip_headers,
       linuxdo_connect_enabled: form.linuxdo_connect_enabled,
@@ -12010,7 +12082,8 @@ async function saveSettings() {
     registrationEmailSuffixWhitelistDraft.value = "";
     form.smtp_password = "";
     smtpPasswordManuallyEdited.value = false;
-    form.turnstile_secret_key = "";
+     form.turnstile_secret_key = "";
+     form.recaptcha_secret_key = "";
     form.aliyun_captcha_access_key_secret = "";
     form.linuxdo_connect_client_secret = "";
     form.dingtalk_connect_client_secret = "";
