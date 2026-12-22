@@ -34,7 +34,7 @@ func NewRecaptchaVerifier() service.RecaptchaVerifier {
 	}
 }
 
-func (v *recaptchaVerifier) VerifyToken(ctx context.Context, secretKey, token, remoteIP string) (*service.RecaptchaVerifyResponse, error) {
+func (v *recaptchaVerifier) VerifyToken(ctx context.Context, domain, secretKey, token, remoteIP string) (*service.RecaptchaVerifyResponse, error) {
 	formData := url.Values{}
 	formData.Set("secret", secretKey)
 	formData.Set("response", token)
@@ -42,7 +42,13 @@ func (v *recaptchaVerifier) VerifyToken(ctx context.Context, secretKey, token, r
 		formData.Set("remoteip", remoteIP)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, v.verifyURL, strings.NewReader(formData.Encode()))
+	verifyURL := v.verifyURL
+	if verifyURL == recaptchaVerifyURL {
+		// The service validates the domain against Google's allowlist before this
+		// repository builds the endpoint URL.
+		verifyURL = "https://" + domain + "/recaptcha/api/siteverify"
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, verifyURL, strings.NewReader(formData.Encode()))
 	if err != nil {
 		return nil, fmt.Errorf("create request: %w", err)
 	}

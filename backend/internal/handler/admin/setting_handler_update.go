@@ -74,6 +74,7 @@ type UpdateSettingsRequest struct {
 	// Google reCAPTCHA v2 设置
 	RecaptchaEnabled   bool   `json:"recaptcha_enabled"`
 	RecaptchaSiteKey   string `json:"recaptcha_site_key"`
+	RecaptchaDomain    string `json:"recaptcha_domain"`
 	RecaptchaSecretKey string `json:"recaptcha_secret_key"`
 
 	// API Key IP 访问控制设置
@@ -492,6 +493,7 @@ func settingsAuditRequest(req UpdateSettingsRequest) UpdateSettingsRequest {
 	req.TencentCaptchaCloudSecretID = strings.TrimSpace(req.TencentCaptchaCloudSecretID)
 	req.TencentCaptchaCloudSecretKey = strings.TrimSpace(req.TencentCaptchaCloudSecretKey)
 	req.AliyunCaptchaAccessKeySecret = strings.TrimSpace(req.AliyunCaptchaAccessKeySecret)
+	req.RecaptchaDomain = strings.TrimSpace(req.RecaptchaDomain)
 	req.RecaptchaSecretKey = strings.TrimSpace(req.RecaptchaSecretKey)
 	return req
 }
@@ -638,6 +640,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 	req.TencentCaptchaAppSecretKey = strings.TrimSpace(req.TencentCaptchaAppSecretKey)
 	req.TencentCaptchaCloudSecretID = strings.TrimSpace(req.TencentCaptchaCloudSecretID)
 	req.TencentCaptchaCloudSecretKey = strings.TrimSpace(req.TencentCaptchaCloudSecretKey)
+	req.RecaptchaDomain = strings.TrimSpace(req.RecaptchaDomain)
 	req.RecaptchaSecretKey = strings.TrimSpace(req.RecaptchaSecretKey)
 	if req.SMTPPort <= 0 {
 		req.SMTPPort = 587
@@ -806,6 +809,15 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 	}
 
 	// Google reCAPTCHA v2 参数验证
+	if _, sent := sentFields["recaptcha_domain"]; !sent {
+		req.RecaptchaDomain = previousSettings.RecaptchaDomain
+	}
+	normalizedRecaptchaDomain, validRecaptchaDomain := service.NormalizeRecaptchaDomain(req.RecaptchaDomain)
+	if !validRecaptchaDomain {
+		response.BadRequest(c, "Google reCAPTCHA domain must be www.google.com or www.recaptcha.net")
+		return
+	}
+	req.RecaptchaDomain = normalizedRecaptchaDomain
 	if recaptchaEnabled {
 		if _, sent := sentFields["recaptcha_site_key"]; !sent {
 			req.RecaptchaSiteKey = previousSettings.RecaptchaSiteKey
@@ -822,12 +834,12 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 			req.RecaptchaSecretKey = previousSettings.RecaptchaSecretKey
 		}
 	}
-	if req.RecaptchaSecretKey != "" && previousSettings.RecaptchaSecretKey != req.RecaptchaSecretKey {
+	if req.RecaptchaSecretKey != "" && (previousSettings.RecaptchaSecretKey != req.RecaptchaSecretKey || previousSettings.RecaptchaDomain != req.RecaptchaDomain) {
 		if h.recaptchaService == nil {
 			response.ErrorFrom(c, service.ErrRecaptchaNotConfigured)
 			return
 		}
-		if err := h.recaptchaService.ValidateSecretKey(c.Request.Context(), req.RecaptchaSecretKey); err != nil {
+		if err := h.recaptchaService.ValidateSecretKeyWithDomain(c.Request.Context(), req.RecaptchaDomain, req.RecaptchaSecretKey); err != nil {
 			response.ErrorFrom(c, err)
 			return
 		}
@@ -1612,6 +1624,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		AliyunCaptchaRegion:                 req.AliyunCaptchaRegion,
 		RecaptchaEnabled:                    req.RecaptchaEnabled,
 		RecaptchaSiteKey:                    req.RecaptchaSiteKey,
+		RecaptchaDomain:                     req.RecaptchaDomain,
 		RecaptchaSecretKey:                  req.RecaptchaSecretKey,
 		APIKeyACLTrustForwardedIP: func() bool {
 			if req.APIKeyACLTrustForwardedIP != nil {
@@ -2284,6 +2297,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		AliyunCaptchaRegion:                                    updatedSettings.AliyunCaptchaRegion,
 		RecaptchaEnabled:                                       updatedSettings.RecaptchaEnabled,
 		RecaptchaSiteKey:                                       updatedSettings.RecaptchaSiteKey,
+		RecaptchaDomain:                                        updatedSettings.RecaptchaDomain,
 		RecaptchaSecretKeyConfigured:                           updatedSettings.RecaptchaSecretKeyConfigured,
 		APIKeyACLTrustForwardedIP:                              updatedSettings.APIKeyACLTrustForwardedIP,
 		ForwardedClientIPHeaders:                               updatedSettings.ForwardedClientIPHeaders,

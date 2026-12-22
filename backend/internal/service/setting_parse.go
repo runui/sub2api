@@ -169,6 +169,7 @@ func (s *SettingService) InitializeDefaultSettings(ctx context.Context) error {
 		SettingKeyForceEmailOnThirdPartySignup:              "false",
 		SettingKeySMTPPort:                                  "587",
 		SettingKeySMTPUseTLS:                                "false",
+		SettingKeyRecaptchaDomain:                           DefaultRecaptchaDomain,
 		// Model fallback defaults
 		SettingKeyEnableModelFallback:      "false",
 		SettingKeyFallbackModelAnthropic:   "claude-3-5-sonnet-20241022",
@@ -359,6 +360,7 @@ func (s *SettingService) parseSettings(settings map[string]string) *SystemSettin
 		AliyunCaptchaRegion:                    normalizeAliyunCaptchaRegion(settings[SettingKeyAliyunCaptchaRegion]),
 		RecaptchaEnabled:                       settings[SettingKeyRecaptchaEnabled] == "true",
 		RecaptchaSiteKey:                       settings[SettingKeyRecaptchaSiteKey],
+		RecaptchaDomain:                        normalizeRecaptchaDomainOrDefault(settings[SettingKeyRecaptchaDomain]),
 		RecaptchaSecretKeyConfigured:           settings[SettingKeyRecaptchaSecretKey] != "",
 		APIKeyACLTrustForwardedIP:              apiKeyACLTrustForwardedIP,
 		ForwardedClientIPHeaders:               forwardedClientIPHeaders,

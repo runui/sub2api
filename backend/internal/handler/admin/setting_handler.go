@@ -185,6 +185,7 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 		AliyunCaptchaRegion:                                    settings.AliyunCaptchaRegion,
 		RecaptchaEnabled:                                       settings.RecaptchaEnabled,
 		RecaptchaSiteKey:                                       settings.RecaptchaSiteKey,
+		RecaptchaDomain:                                        settings.RecaptchaDomain,
 		RecaptchaSecretKeyConfigured:                           settings.RecaptchaSecretKeyConfigured,
 		APIKeyACLTrustForwardedIP:                              settings.APIKeyACLTrustForwardedIP,
 		ForwardedClientIPHeaders:                               settings.ForwardedClientIPHeaders,

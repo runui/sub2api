@@ -234,6 +234,7 @@ func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, setting
 	updates[SettingKeyAliyunCaptchaRegion] = normalizeAliyunCaptchaRegion(settings.AliyunCaptchaRegion)
 	updates[SettingKeyRecaptchaEnabled] = strconv.FormatBool(settings.RecaptchaEnabled)
 	updates[SettingKeyRecaptchaSiteKey] = settings.RecaptchaSiteKey
+	updates[SettingKeyRecaptchaDomain] = normalizeRecaptchaDomainOrDefault(settings.RecaptchaDomain)
 	if settings.RecaptchaSecretKey != "" {
 		updates[SettingKeyRecaptchaSecretKey] = settings.RecaptchaSecretKey
 	}

@@ -238,6 +238,7 @@ export interface PublicSettings {
   aliyun_captcha_region?: string
   recaptcha_enabled?: boolean
   recaptcha_site_key?: string
+  recaptcha_domain?: string
   site_name: string
   site_logo: string
   site_subtitle: string

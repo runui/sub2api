@@ -82,6 +82,7 @@
             :aliyun-region="aliyunCaptchaRegion"
             :recaptcha-enabled="recaptchaEnabled"
             :recaptcha-site-key="recaptchaSiteKey"
+            :recaptcha-domain="recaptchaDomain"
             @verify="onTurnstileVerify"
             @expire="onTurnstileExpire"
             @error="onTurnstileError"
@@ -103,6 +104,7 @@
             :aliyun-region="aliyunCaptchaRegion"
             :recaptcha-enabled="recaptchaEnabled"
             :recaptcha-site-key="recaptchaSiteKey"
+            :recaptcha-domain="recaptchaDomain"
             @verify="onCreateAccountTurnstileVerify"
             @expire="onCreateAccountTurnstileExpire"
             @error="onCreateAccountTurnstileError"
@@ -277,6 +279,7 @@ const aliyunCaptchaPrefix = ref<string>('')
 const aliyunCaptchaRegion = ref<string>('cn')
 const recaptchaEnabled = ref<boolean>(false)
 const recaptchaSiteKey = ref<string>('')
+const recaptchaDomain = ref<string>('www.google.com')
 const recaptchaReady = computed(
   () => recaptchaEnabled.value && Boolean(recaptchaSiteKey.value)
 )
@@ -394,6 +397,7 @@ onMounted(async () => {
     aliyunCaptchaRegion.value = settings.aliyun_captcha_region || 'cn'
     recaptchaEnabled.value = settings.recaptcha_enabled === true
     recaptchaSiteKey.value = settings.recaptcha_site_key || ''
+    recaptchaDomain.value = settings.recaptcha_domain || 'www.google.com'
     siteName.value = settings.site_name || 'Sub2API'
     registrationEmailSuffixWhitelist.value = normalizeRegistrationEmailSuffixWhitelist(
       settings.registration_email_suffix_whitelist || []

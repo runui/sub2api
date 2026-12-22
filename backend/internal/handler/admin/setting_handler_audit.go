@@ -152,6 +152,9 @@ func diffSettings(before *service.SystemSettings, after *service.SystemSettings,
 	if before.RecaptchaSiteKey != after.RecaptchaSiteKey {
 		changed = append(changed, "recaptcha_site_key")
 	}
+	if before.RecaptchaDomain != after.RecaptchaDomain {
+		changed = append(changed, "recaptcha_domain")
+	}
 	if req.RecaptchaSecretKey != "" {
 		changed = append(changed, "recaptcha_secret_key")
 	}

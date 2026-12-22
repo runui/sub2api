@@ -74,6 +74,7 @@ func TestSettingService_GetPublicSettings_ExposesRecaptchaPublicFieldsOnly(t *te
 		values: map[string]string{
 			SettingKeyRecaptchaEnabled:   "true",
 			SettingKeyRecaptchaSiteKey:   "site-key",
+			SettingKeyRecaptchaDomain:    RecaptchaNetDomain,
 			SettingKeyRecaptchaSecretKey: "server-secret",
 		},
 	}
@@ -83,6 +84,7 @@ func TestSettingService_GetPublicSettings_ExposesRecaptchaPublicFieldsOnly(t *te
 	require.NoError(t, err)
 	require.True(t, settings.RecaptchaEnabled)
 	require.Equal(t, "site-key", settings.RecaptchaSiteKey)
+	require.Equal(t, RecaptchaNetDomain, settings.RecaptchaDomain)
 
 	payload, err := json.Marshal(settings)
 	require.NoError(t, err)

@@ -70,6 +70,7 @@ func (h *SettingHandler) GetPublicSettings(c *gin.Context) {
 		AliyunCaptchaRegion:                 settings.AliyunCaptchaRegion,
 		RecaptchaEnabled:                    settings.RecaptchaEnabled,
 		RecaptchaSiteKey:                    settings.RecaptchaSiteKey,
+		RecaptchaDomain:                     settings.RecaptchaDomain,
 		SiteName:                            settings.SiteName,
 		SiteLogo:                            settings.SiteLogo,
 		SiteSubtitle:                        settings.SiteSubtitle,

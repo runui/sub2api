@@ -93,6 +93,7 @@
             :aliyun-region="aliyunCaptchaRegion"
             :recaptcha-enabled="recaptchaEnabled"
             :recaptcha-site-key="recaptchaSiteKey"
+            :recaptcha-domain="recaptchaDomain"
             @verify="onTurnstileVerify"
             @expire="onTurnstileExpire"
             @error="onTurnstileError"
@@ -284,6 +285,7 @@ const aliyunCaptchaPrefix = ref<string>('')
 const aliyunCaptchaRegion = ref<string>('cn')
 const recaptchaEnabled = ref<boolean>(false)
 const recaptchaSiteKey = ref<string>('')
+const recaptchaDomain = ref<string>('www.google.com')
 const recaptchaReady = computed(
   () => recaptchaEnabled.value && Boolean(recaptchaSiteKey.value)
 )
@@ -408,6 +410,7 @@ onMounted(async () => {
     aliyunCaptchaRegion.value = settings.aliyun_captcha_region || 'cn'
     recaptchaEnabled.value = settings.recaptcha_enabled === true
     recaptchaSiteKey.value = settings.recaptcha_site_key || ''
+    recaptchaDomain.value = settings.recaptcha_domain || 'www.google.com'
     linuxdoOAuthEnabled.value = settings.linuxdo_oauth_enabled
     dingtalkOAuthEnabled.value = settings.dingtalk_oauth_enabled ?? false
     wechatOAuthEnabled.value = isWeChatWebOAuthEnabled(settings)

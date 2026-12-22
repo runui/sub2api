@@ -324,6 +324,8 @@ export default {
          regionHint: '决定前端脚本接入区域与服务端接入点，需与阿里云验证码实例所属地域一致'
        },
        recaptcha: {
+         domain: '服务域名',
+         domainHint: '可填写 www.google.com 或 www.recaptcha.net。当服务器或用户网络无法访问 Google 时，建议使用 www.recaptcha.net。',
          siteKey: '站点密钥',
          siteKeyHint: '填写 Google reCAPTCHA v2 复选框配置中的 Site Key。',
          console: '打开 Google reCAPTCHA 管理控制台',

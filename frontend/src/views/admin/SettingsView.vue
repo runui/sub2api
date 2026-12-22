@@ -2416,6 +2416,26 @@
                 <div v-else class="grid grid-cols-1 gap-6">
                   <div>
                     <label class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
+                      {{ t("admin.settings.recaptcha.domain") }}
+                    </label>
+                    <input
+                      v-model="form.recaptcha_domain"
+                      list="recaptcha-domain-options"
+                      type="text"
+                      autocomplete="off"
+                      class="input font-mono text-sm"
+                      placeholder="www.recaptcha.net"
+                    />
+                    <datalist id="recaptcha-domain-options">
+                      <option value="www.google.com" />
+                      <option value="www.recaptcha.net" />
+                    </datalist>
+                    <p class="mt-1.5 text-xs text-gray-500 dark:text-gray-400">
+                      {{ t("admin.settings.recaptcha.domainHint") }}
+                    </p>
+                  </div>
+                  <div>
+                    <label class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
                       {{ t("admin.settings.recaptcha.siteKey") }}
                     </label>
                     <input
@@ -9957,6 +9977,7 @@ const form = reactive<SettingsForm>({
   aliyun_captcha_region: "cn",
   recaptcha_enabled: false,
   recaptcha_site_key: "",
+  recaptcha_domain: "www.google.com",
   recaptcha_secret_key: "",
   recaptcha_secret_key_configured: false,
   api_key_acl_trust_forwarded_ip: true,
@@ -11639,10 +11660,11 @@ async function saveSettings() {
         form.aliyun_captcha_access_key_secret || undefined,
       aliyun_captcha_scene_id: form.aliyun_captcha_scene_id,
       aliyun_captcha_prefix: form.aliyun_captcha_prefix,
-       aliyun_captcha_region: form.aliyun_captcha_region,
-       recaptcha_enabled: form.recaptcha_enabled,
-       recaptcha_site_key: form.recaptcha_site_key,
-       recaptcha_secret_key: form.recaptcha_secret_key || undefined,
+      aliyun_captcha_region: form.aliyun_captcha_region,
+      recaptcha_enabled: form.recaptcha_enabled,
+      recaptcha_site_key: form.recaptcha_site_key,
+      recaptcha_domain: form.recaptcha_domain,
+      recaptcha_secret_key: form.recaptcha_secret_key || undefined,
       api_key_acl_trust_forwarded_ip: form.api_key_acl_trust_forwarded_ip,
       forwarded_client_ip_headers: form.forwarded_client_ip_headers,
       linuxdo_connect_enabled: form.linuxdo_connect_enabled,

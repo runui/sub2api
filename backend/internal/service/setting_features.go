@@ -26,6 +26,14 @@ func (s *SettingService) IsRegistrationEnabled(ctx context.Context) bool {
 	return value == "true"
 }
 
+func normalizeRecaptchaDomainOrDefault(value string) string {
+	domain, ok := NormalizeRecaptchaDomain(value)
+	if !ok {
+		return DefaultRecaptchaDomain
+	}
+	return domain
+}
+
 // IsEmailVerifyEnabled 检查是否开启邮件验证
 func (s *SettingService) IsEmailVerifyEnabled(ctx context.Context) bool {
 	value, err := s.settingRepo.GetValue(ctx, SettingKeyEmailVerifyEnabled)
@@ -489,11 +497,13 @@ type AliyunCaptchaConfig struct {
 	Region          string
 }
 
-// RecaptchaConfig contains the public site key and private server secret for
-// Google reCAPTCHA v2. The secret is never returned by public settings APIs.
+// RecaptchaConfig contains the public site key, endpoint domain, and private
+// server secret for Google reCAPTCHA v2. The secret is never returned by public
+// settings APIs.
 type RecaptchaConfig struct {
 	Enabled   bool
 	SiteKey   string
+	Domain    string
 	SecretKey string
 }
 
@@ -522,6 +532,7 @@ func (s *SettingService) GetCaptchaProviderConfig(ctx context.Context) (CaptchaP
 		SettingKeyAliyunCaptchaRegion,
 		SettingKeyRecaptchaEnabled,
 		SettingKeyRecaptchaSiteKey,
+		SettingKeyRecaptchaDomain,
 		SettingKeyRecaptchaSecretKey,
 	})
 	if err != nil {
@@ -548,6 +559,7 @@ func (s *SettingService) GetCaptchaProviderConfig(ctx context.Context) (CaptchaP
 		Recaptcha: RecaptchaConfig{
 			Enabled:   values[SettingKeyRecaptchaEnabled] == "true",
 			SiteKey:   values[SettingKeyRecaptchaSiteKey],
+			Domain:    normalizeRecaptchaDomainOrDefault(values[SettingKeyRecaptchaDomain]),
 			SecretKey: values[SettingKeyRecaptchaSecretKey],
 		},
 	}, nil

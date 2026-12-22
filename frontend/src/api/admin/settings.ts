@@ -544,6 +544,7 @@ export interface SystemSettings {
   aliyun_captcha_region: string;
   recaptcha_enabled: boolean;
   recaptcha_site_key: string;
+  recaptcha_domain: string;
   recaptcha_secret_key_configured: boolean;
   api_key_acl_trust_forwarded_ip: boolean;
   forwarded_client_ip_headers: string[];
@@ -897,6 +898,7 @@ export interface UpdateSettingsRequest {
   aliyun_captcha_region?: string;
   recaptcha_enabled?: boolean;
   recaptcha_site_key?: string;
+  recaptcha_domain?: string;
   recaptcha_secret_key?: string;
   api_key_acl_trust_forwarded_ip?: boolean;
   forwarded_client_ip_headers?: string[];

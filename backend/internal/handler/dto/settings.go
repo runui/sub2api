@@ -75,6 +75,7 @@ type SystemSettings struct {
 	AliyunCaptchaRegion                    string   `json:"aliyun_captcha_region"`
 	RecaptchaEnabled                       bool     `json:"recaptcha_enabled"`
 	RecaptchaSiteKey                       string   `json:"recaptcha_site_key"`
+	RecaptchaDomain                        string   `json:"recaptcha_domain"`
 	RecaptchaSecretKeyConfigured           bool     `json:"recaptcha_secret_key_configured"`
 	APIKeyACLTrustForwardedIP              bool     `json:"api_key_acl_trust_forwarded_ip"`
 	ForwardedClientIPHeaders               []string `json:"forwarded_client_ip_headers"`
@@ -394,6 +395,7 @@ type PublicSettings struct {
 	AliyunCaptchaRegion                 string                   `json:"aliyun_captcha_region"`
 	RecaptchaEnabled                    bool                     `json:"recaptcha_enabled"`
 	RecaptchaSiteKey                    string                   `json:"recaptcha_site_key"`
+	RecaptchaDomain                     string                   `json:"recaptcha_domain"`
 	SiteName                            string                   `json:"site_name"`
 	SiteLogo                            string                   `json:"site_logo"`
 	SiteSubtitle                        string                   `json:"site_subtitle"`

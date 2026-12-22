@@ -31,6 +31,7 @@
         :aliyun-region="aliyunCaptchaRegion"
         :recaptcha-enabled="recaptchaEnabled"
         :recaptcha-site-key="recaptchaSiteKey"
+        :recaptcha-domain="recaptchaDomain"
         @verify="onTurnstileVerify"
         @expire="onTurnstileExpire"
         @error="onTurnstileError"
@@ -156,6 +157,7 @@ const aliyunCaptchaPrefix = ref('')
 const aliyunCaptchaRegion = ref('cn')
 const recaptchaEnabled = ref(false)
 const recaptchaSiteKey = ref('')
+const recaptchaDomain = ref('www.google.com')
 const recaptchaReady = computed(
   () => recaptchaEnabled.value && Boolean(recaptchaSiteKey.value)
 )
@@ -383,6 +385,7 @@ onMounted(async () => {
     aliyunCaptchaRegion.value = settings.aliyun_captcha_region || 'cn'
     recaptchaEnabled.value = settings.recaptcha_enabled === true
     recaptchaSiteKey.value = settings.recaptcha_site_key || ''
+    recaptchaDomain.value = settings.recaptcha_domain || 'www.google.com'
   } catch {
     invitationCodeEnabled.value = false
     turnstileEnabled.value = false
@@ -394,6 +397,9 @@ onMounted(async () => {
     aliyunCaptchaSceneId.value = ''
     aliyunCaptchaPrefix.value = ''
     aliyunCaptchaRegion.value = 'cn'
+    recaptchaEnabled.value = false
+    recaptchaSiteKey.value = ''
+    recaptchaDomain.value = 'www.google.com'
   }
 })
 

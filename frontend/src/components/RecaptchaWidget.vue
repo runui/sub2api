@@ -37,19 +37,50 @@ declare global {
   }
 }
 
-// Share one SDK load across widgets. Clear the promise after a failed load so
-// a later mount can remove the stale script and retry cleanly.
+// Reuse a marked SDK script when multiple widgets mount. Clear the local
+// promise after a failed load so a later mount can retry cleanly.
 let scriptPromise: Promise<RecaptchaAPI> | null = null
+let scriptDomain: string | null = null
+let scriptElement: HTMLScriptElement | null = null
 const scriptMarker = 'sub2apiRecaptcha'
 const scriptLoadTimeoutMs = 10_000
+
+function getScriptDomain(script: HTMLScriptElement): string | null {
+  try {
+    return new URL(script.src).hostname
+  } catch {
+    return null
+  }
+}
+
+function hasTrackedScriptForOtherDomain(domain: string): boolean {
+  return Array.from(document.querySelectorAll<HTMLScriptElement>('script')).some(
+    (script) =>
+      Boolean(script.dataset[scriptMarker]) && getScriptDomain(script) !== domain
+  )
+}
+
+function removeTrackedScriptsForOtherDomain(domain: string): void {
+  if (scriptElement && getScriptDomain(scriptElement) !== domain) {
+    scriptElement.remove()
+    scriptElement = null
+  }
+  document.querySelectorAll<HTMLScriptElement>('script').forEach((script) => {
+    if (script.dataset[scriptMarker] && getScriptDomain(script) !== domain) {
+      script.remove()
+    }
+  })
+}
 
 const props = withDefaults(
   defineProps<{
     siteKey: string
+    domain?: string
     theme?: 'light' | 'dark'
     size?: 'normal' | 'compact' | 'invisible'
   }>(),
   {
+    domain: 'www.google.com',
     theme: 'light',
     size: 'normal'
   }
@@ -68,6 +99,18 @@ const widgetId = ref<number | null>(null)
 let disposed = false
 
 function loadScript(): Promise<RecaptchaAPI> {
+  const domain = props.domain
+  if (
+    (scriptDomain && scriptDomain !== domain) ||
+    hasTrackedScriptForOtherDomain(domain)
+  ) {
+    // A settings change can leave the previous origin's SDK in the SPA. The
+    // reCAPTCHA global is shared, so clear it before loading the new origin.
+    scriptPromise = null
+    scriptDomain = null
+    delete window.grecaptcha
+    removeTrackedScriptsForOtherDomain(domain)
+  }
   if (window.grecaptcha) {
     return waitForReady(window.grecaptcha)
   }
@@ -75,9 +118,10 @@ function loadScript(): Promise<RecaptchaAPI> {
     return scriptPromise
   }
 
+  scriptDomain = domain
   scriptPromise = new Promise<RecaptchaAPI>((resolve, reject) => {
     const existingScript = document.querySelector<HTMLScriptElement>(
-      'script[src*="www.google.com/recaptcha/api.js"]'
+      `script[src*="${domain}/recaptcha/api.js"]`
     )
     // Track scripts created by this component. A stale completed script can
     // otherwise remain in the document without firing load for a new listener.
@@ -89,6 +133,7 @@ function loadScript(): Promise<RecaptchaAPI> {
     if (existingScript && script !== existingScript) {
       existingScript.remove()
     }
+    scriptElement = script
     script.dataset[scriptMarker] = 'loading'
     let settled = false
     let timeoutId: number | null = null
@@ -107,6 +152,9 @@ function loadScript(): Promise<RecaptchaAPI> {
       cleanup()
       script.dataset[scriptMarker] = 'failed'
       script.remove()
+      if (scriptElement === script) {
+        scriptElement = null
+      }
       reject(error)
     }
     const handleScriptError = (): void => {
@@ -139,13 +187,16 @@ function loadScript(): Promise<RecaptchaAPI> {
     }, scriptLoadTimeoutMs)
 
     if (script !== existingScript) {
-      script.setAttribute('src', 'https://www.google.com/recaptcha/api.js?render=explicit')
+      script.setAttribute('src', `https://${domain}/recaptcha/api.js?render=explicit`)
       script.setAttribute('async', '')
       script.setAttribute('defer', '')
       document.head.appendChild(script)
     }
   }).catch((error) => {
-    scriptPromise = null
+    if (scriptDomain === domain) {
+      scriptPromise = null
+      scriptDomain = null
+    }
     throw error
   })
 

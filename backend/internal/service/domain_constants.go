@@ -296,6 +296,7 @@ const (
 	SettingKeyRecaptchaEnabled   = "recaptcha_enabled"
 	SettingKeyRecaptchaSiteKey   = "recaptcha_site_key"
 	SettingKeyRecaptchaSecretKey = "recaptcha_secret_key"
+	SettingKeyRecaptchaDomain    = "recaptcha_domain"
 
 	// API Key IP 访问控制设置
 	SettingKeyAPIKeyACLTrustForwardedIP = "api_key_acl_trust_forwarded_ip" // API Key IP 白/黑名单是否信任转发 IP

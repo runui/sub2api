@@ -181,6 +181,7 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 		SettingKeyAliyunCaptchaRegion,
 		SettingKeyRecaptchaEnabled,
 		SettingKeyRecaptchaSiteKey,
+		SettingKeyRecaptchaDomain,
 		SettingKeyAPIKeyACLTrustForwardedIP,
 		SettingKeySiteName,
 		SettingKeySiteLogo,
@@ -328,6 +329,7 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 		AliyunCaptchaRegion:                 normalizeAliyunCaptchaRegion(settings[SettingKeyAliyunCaptchaRegion]),
 		RecaptchaEnabled:                    settings[SettingKeyRecaptchaEnabled] == "true",
 		RecaptchaSiteKey:                    settings[SettingKeyRecaptchaSiteKey],
+		RecaptchaDomain:                     normalizeRecaptchaDomainOrDefault(settings[SettingKeyRecaptchaDomain]),
 		SiteName:                            s.getStringOrDefault(settings, SettingKeySiteName, "Sub2API"),
 		SiteLogo:                            settings[SettingKeySiteLogo],
 		SiteSubtitle:                        s.getStringOrDefault(settings, SettingKeySiteSubtitle, "Subscription to API Conversion Platform"),
@@ -590,6 +592,7 @@ type PublicSettingsInjectionPayload struct {
 	AliyunCaptchaRegion                 string                   `json:"aliyun_captcha_region"`
 	RecaptchaEnabled                    bool                     `json:"recaptcha_enabled"`
 	RecaptchaSiteKey                    string                   `json:"recaptcha_site_key"`
+	RecaptchaDomain                     string                   `json:"recaptcha_domain"`
 	SiteName                            string                   `json:"site_name"`
 	SiteLogo                            string                   `json:"site_logo"`
 	SiteSubtitle                        string                   `json:"site_subtitle"`
@@ -687,6 +690,7 @@ func (s *SettingService) GetPublicSettingsForInjection(ctx context.Context) (any
 		AliyunCaptchaRegion:                 settings.AliyunCaptchaRegion,
 		RecaptchaEnabled:                    settings.RecaptchaEnabled,
 		RecaptchaSiteKey:                    settings.RecaptchaSiteKey,
+		RecaptchaDomain:                     settings.RecaptchaDomain,
 		SiteName:                            settings.SiteName,
 		SiteLogo:                            settings.SiteLogo,
 		SiteSubtitle:                        settings.SiteSubtitle,

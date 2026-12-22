@@ -324,6 +324,8 @@ export default {
          regionHint: 'Determines the frontend script region and the server endpoint; must match your captcha instance region'
        },
        recaptcha: {
+         domain: 'Service domain',
+         domainHint: 'Choose www.google.com or www.recaptcha.net. Use www.recaptcha.net when Google is unavailable on the server or user network.',
          siteKey: 'Site Key',
          siteKeyHint: 'Use the site key from your Google reCAPTCHA v2 checkbox configuration.',
          console: 'Open Google reCAPTCHA Admin Console',

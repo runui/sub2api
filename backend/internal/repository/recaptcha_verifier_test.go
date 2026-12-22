@@ -32,7 +32,7 @@ func TestRecaptchaVerifierVerifyToken(t *testing.T) {
 		}))
 	}), nil)}
 
-	response, err := verifier.VerifyToken(context.Background(), "secret", "token", "203.0.113.10")
+	response, err := verifier.VerifyToken(context.Background(), "www.google.com", "secret", "token", "203.0.113.10")
 	require.NoError(t, err)
 	require.True(t, response.Success)
 	require.Equal(t, "secret", received.Get("secret"))
@@ -55,7 +55,23 @@ func TestRecaptchaVerifierVerifyTokenOmitsEmptyRemoteIP(t *testing.T) {
 		_, _ = io.WriteString(w, `{"success":true}`)
 	}), nil)}
 
-	_, err := verifier.VerifyToken(context.Background(), "secret", "token", "")
+	_, err := verifier.VerifyToken(context.Background(), "www.google.com", "secret", "token", "")
 	require.NoError(t, err)
 	require.Empty(t, received.Get("remoteip"))
+}
+
+func TestRecaptchaVerifierUsesConfiguredDomain(t *testing.T) {
+	verifier, ok := NewRecaptchaVerifier().(*recaptchaVerifier)
+	require.True(t, ok)
+
+	var requestURL string
+	verifier.httpClient = &http.Client{Transport: newInProcessTransport(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requestURL = r.URL.String()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"success":true}`)
+	}), nil)}
+
+	_, err := verifier.VerifyToken(context.Background(), "www.recaptcha.net", "secret", "token", "")
+	require.NoError(t, err)
+	require.Equal(t, "https://www.recaptcha.net/recaptcha/api/siteverify", requestURL)
 }
