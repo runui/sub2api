@@ -27,6 +27,7 @@
     v-else-if="recaptchaEnabled && recaptchaSiteKey"
     ref="recaptchaRef"
     :site-key="recaptchaSiteKey"
+    :domain="recaptchaDomain"
     @verify="onRecaptchaVerify"
     @expire="onRecaptchaExpire"
     @error="onRecaptchaError"
@@ -60,6 +61,7 @@ const props = defineProps<{
   aliyunRegion?: string
   recaptchaEnabled?: boolean
   recaptchaSiteKey?: string
+  recaptchaDomain?: string
 }>()
 
 const emit = defineEmits<{

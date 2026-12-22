@@ -6,7 +6,7 @@ vi.mock('vue-i18n', () => ({
   useI18n: () => ({ t: (key: string) => key })
 }))
 
-const scriptSelector = 'script[src*="www.google.com/recaptcha/api.js"]'
+const scriptSelector = 'script[src*="/recaptcha/api.js"]'
 let wrapper: VueWrapper | undefined
 
 function installSDK() {
@@ -59,6 +59,38 @@ describe('RecaptchaWidget', () => {
 
     expect(render).toHaveBeenCalledOnce()
     expect(wrapper.find('[role="status"]').exists()).toBe(false)
+  })
+
+  it('loads the SDK from the configured alternate domain', async () => {
+    wrapper = mount(RecaptchaWidget, {
+      props: { siteKey: 'site-key', domain: 'www.recaptcha.net' }
+    })
+
+    const script = document.querySelector<HTMLScriptElement>(scriptSelector)
+    expect(script?.src).toBe('https://www.recaptcha.net/recaptcha/api.js?render=explicit')
+    const render = installSDK()
+    script?.dispatchEvent(new Event('load'))
+    await flushPromises()
+    expect(render).toHaveBeenCalledOnce()
+  })
+
+  it('reloads the SDK when the configured domain changes', async () => {
+    wrapper = mount(RecaptchaWidget, { props: { siteKey: 'site-key' } })
+    const googleScript = document.querySelector<HTMLScriptElement>(scriptSelector)
+    installSDK()
+    googleScript?.dispatchEvent(new Event('load'))
+    await flushPromises()
+
+    wrapper.unmount()
+    wrapper = mount(RecaptchaWidget, {
+      props: { siteKey: 'site-key', domain: 'www.recaptcha.net' }
+    })
+
+    const alternateScript = document.querySelector<HTMLScriptElement>(scriptSelector)
+    expect(alternateScript?.src).toBe('https://www.recaptcha.net/recaptcha/api.js?render=explicit')
+    installSDK()
+    alternateScript?.dispatchEvent(new Event('load'))
+    await flushPromises()
   })
 
   it('ends loading and reports an SDK load failure', async () => {

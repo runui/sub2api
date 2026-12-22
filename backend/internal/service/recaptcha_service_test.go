@@ -17,7 +17,7 @@ type recaptchaVerifierStub struct {
 	remoteIP string
 }
 
-func (s *recaptchaVerifierStub) VerifyToken(_ context.Context, secretKey, token, remoteIP string) (*RecaptchaVerifyResponse, error) {
+func (s *recaptchaVerifierStub) VerifyToken(_ context.Context, _ string, secretKey, token, remoteIP string) (*RecaptchaVerifyResponse, error) {
 	s.calls++
 	s.secret = secretKey
 	s.token = token
@@ -57,6 +57,30 @@ func TestRecaptchaServiceVerifyToken(t *testing.T) {
 			if tt.secret != "" && tt.token != "" {
 				require.Equal(t, 1, verifier.calls)
 			}
+		})
+	}
+}
+
+func TestNormalizeRecaptchaDomain(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+		want  string
+		valid bool
+	}{
+		{name: "default empty", input: "", want: DefaultRecaptchaDomain, valid: true},
+		{name: "google hostname", input: "www.google.com", want: DefaultRecaptchaDomain, valid: true},
+		{name: "recaptcha net origin", input: "https://www.recaptcha.net/", want: RecaptchaNetDomain, valid: true},
+		{name: "unsupported host", input: "captcha.example.com", valid: false},
+		{name: "path injection", input: "www.recaptcha.net/other", valid: false},
+		{name: "unsupported scheme", input: "ftp://www.recaptcha.net", valid: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, valid := NormalizeRecaptchaDomain(tt.input)
+			require.Equal(t, tt.valid, valid)
+			require.Equal(t, tt.want, got)
 		})
 	}
 }

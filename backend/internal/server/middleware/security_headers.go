@@ -20,6 +20,9 @@ const (
 	CloudflareInsightsDomain = "https://static.cloudflareinsights.com"
 	// GoogleRecaptchaDomain is the Google reCAPTCHA v2 script and iframe origin.
 	GoogleRecaptchaDomain = "https://www.google.com/recaptcha/"
+	// RecaptchaNetDomain is the alternate reCAPTCHA origin for networks where
+	// www.google.com is unavailable.
+	RecaptchaNetDomain = "https://www.recaptcha.net/recaptcha/"
 	// GoogleRecaptchaStaticDomain hosts the reCAPTCHA client-side assets.
 	GoogleRecaptchaStaticDomain = "https://www.gstatic.com/recaptcha/"
 	// TencentCaptchaDomain is the Tencent Captcha 2.0 Web SDK domain (Chinese mainland site).
@@ -62,8 +65,10 @@ var requiredCSPDirectiveValues = []struct {
 	{"frame-src", "'self'"},
 	{"script-src", CloudflareInsightsDomain},
 	{"script-src", GoogleRecaptchaDomain},
+	{"script-src", RecaptchaNetDomain},
 	{"script-src", GoogleRecaptchaStaticDomain},
 	{"frame-src", GoogleRecaptchaDomain},
+	{"frame-src", RecaptchaNetDomain},
 	{"script-src", TencentCaptchaDomain},
 	{"frame-src", TencentCaptchaDomain},
 	{"style-src", TencentCaptchaStaticDomain},

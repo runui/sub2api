@@ -368,7 +368,7 @@ func (s *AuthService) VerifyCaptcha(ctx context.Context, proof CaptchaProof, rem
 		if s.recaptchaService == nil {
 			return ErrRecaptchaNotConfigured
 		}
-		return s.recaptchaService.VerifyToken(ctx, providerConfig.Recaptcha.SecretKey, proof.RecaptchaToken, remoteIP)
+		return s.recaptchaService.VerifyTokenWithDomain(ctx, providerConfig.Recaptcha.Domain, providerConfig.Recaptcha.SecretKey, proof.RecaptchaToken, remoteIP)
 	}
 	if required {
 		return ErrTurnstileNotConfigured
@@ -418,7 +418,7 @@ func (s *AuthService) VerifyActionCaptchaIfEnabled(ctx context.Context, proof Ca
 		if s.recaptchaService == nil {
 			return ErrRecaptchaNotConfigured
 		}
-		return s.recaptchaService.VerifyToken(ctx, providerConfig.Recaptcha.SecretKey, proof.RecaptchaToken, remoteIP)
+		return s.recaptchaService.VerifyTokenWithDomain(ctx, providerConfig.Recaptcha.Domain, providerConfig.Recaptcha.SecretKey, proof.RecaptchaToken, remoteIP)
 	}
 	if s.tencentCaptchaService == nil {
 		return ErrTencentCaptchaNotConfigured
