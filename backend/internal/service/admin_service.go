@@ -715,6 +715,7 @@ type adminServiceImpl struct {
 	groupDuplicateRepo   GroupDuplicateRepository
 	emptyGroupDeleteRepo EmptyGroupDeleteRepository
 	accountRepo          AccountRepository
+	accountTestService   *AccountTestService
 	accountDuplicateRepo AccountDuplicateRepository
 	accountBillingRepo   AccountBillingSettingsRepository
 	proxyRepo            ProxyRepository
@@ -799,6 +800,7 @@ func NewAdminService(
 	channelCacheInvalidator ChannelCacheInvalidator,
 	billingService *BillingService,
 	userPlatformQuotaRepo UserPlatformQuotaRepository,
+	accountTestService *AccountTestService,
 ) AdminService {
 	return &adminServiceImpl{
 		cfg:                  cfg,
@@ -807,6 +809,7 @@ func NewAdminService(
 		groupDuplicateRepo:   groupRepo,
 		emptyGroupDeleteRepo: groupRepo,
 		accountRepo:          accountRepo,
+		accountTestService:   accountTestService,
 		accountDuplicateRepo: accountRepo,
 		accountBillingRepo:   accountRepo,
 		proxyRepo:            proxyRepo,

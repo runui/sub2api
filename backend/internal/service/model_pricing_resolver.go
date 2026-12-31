@@ -467,14 +467,14 @@ func intervalToModelPricing(iv *PricingInterval, base *ModelPricing, chPricing *
 	return pricing
 }
 
-// GetRequestTierPrice 根据层级标签获取按次价格
-func (r *ModelPricingResolver) GetRequestTierPrice(resolved *ResolvedPricing, tierLabel string) float64 {
+// GetRequestTierPrice 返回只读的档位单价。nil 表示缺价，显式 0 表示免费。
+func (r *ModelPricingResolver) GetRequestTierPrice(resolved *ResolvedPricing, tierLabel string) *float64 {
 	for _, tier := range resolved.RequestTiers {
 		if tier.TierLabel == tierLabel && tier.PerRequestPrice != nil {
-			return *tier.PerRequestPrice
+			return tier.PerRequestPrice
 		}
 	}
-	return 0
+	return nil
 }
 
 // GetRequestTierPriceByContext 根据 context token 数获取按次价格

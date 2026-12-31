@@ -208,6 +208,21 @@ func projectFalCatalogWithProfiles(result *UpstreamModelCatalog, profiles falVid
 		if imported, ok := profiles[entry.ID]; ok && !falBuiltin(entry.ID) {
 			profile, registered, entry.Source = imported, true, "fal_schema"
 		}
+		// Images are selectable before a schema has been cached. Saving the
+		// mapping validates only selected endpoints, never the whole catalog.
+		if profile.Output == "image" || !registered && falmodel.CategoryOutput(entry.Category) == "image" {
+			entry.Source, entry.CanImport, entry.RequiresPrice = "fal_catalog", false, false
+			entry.Ready = entry.Status == "active" && entry.Reason != "training_endpoint" && falvideo.ValidEndpointID(entry.ID) && !falBuiltin(entry.ID)
+			if entry.Ready {
+				entry.Reason, entry.Operations, entry.OutputModalities = "", []string{"image.generate"}, []string{"image"}
+				entry.InputModalities = []string{"text"}
+				if profile.ImageField != "" || !registered && entry.Category != "text-to-image" {
+					entry.InputModalities = append(entry.InputModalities, "image")
+				}
+				copy.Models = append(copy.Models, entry.ID)
+			}
+			continue
+		}
 		entry.Ready = entry.Status == "active" && (registered || entry.ID == falVideoUpstreamModel)
 		entry.CanImport = !registered && entry.Status == "active" && !falBuiltin(entry.ID) && entry.Reason != "training_endpoint" && falmodel.CategoryOutput(entry.Category) != "" && falvideo.ValidEndpointID(entry.ID)
 		entry.RequiresPrice = entry.Ready && registered

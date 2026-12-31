@@ -74,7 +74,9 @@ func mediaBillingCatalog(profiles falVideoRegistry) []VideoBillingModel {
 		add(id, p)
 	}
 	for id, p := range profiles {
-		add(id, p)
+		if p.Output != "image" {
+			add(id, p)
+		}
 	}
 	sort.Slice(rows, func(i, j int) bool { return rows[i].ID < rows[j].ID })
 	return rows

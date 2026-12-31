@@ -2365,20 +2365,20 @@ func (s *BillingService) calculatePerRequestCost(resolved *ResolvedPricing, inpu
 		units = float64(count)
 	}
 
-	var unitPrice float64
-
+	// An explicit free size tier wins over both context pricing and the default.
+	var tierPrice *float64
 	if input.SizeTier != "" {
-		unitPrice = input.Resolver.GetRequestTierPrice(resolved, input.SizeTier)
+		tierPrice = input.Resolver.GetRequestTierPrice(resolved, input.SizeTier)
 	}
-
-	if unitPrice == 0 {
+	var unitPrice float64
+	if tierPrice != nil {
+		unitPrice = *tierPrice
+	} else {
 		totalContext := input.Tokens.InputTokens + input.Tokens.CacheCreationTokens + input.Tokens.CacheReadTokens
 		unitPrice = input.Resolver.GetRequestTierPriceByContext(resolved, totalContext)
-	}
-
-	// 回退到默认按次价格
-	if unitPrice == 0 {
-		unitPrice = resolved.DefaultPerRequestPrice
+		if unitPrice == 0 {
+			unitPrice = resolved.DefaultPerRequestPrice
+		}
 	}
 
 	totalCost := unitPrice * units

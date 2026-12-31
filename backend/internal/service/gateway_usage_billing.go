@@ -1404,7 +1404,7 @@ func (s *GatewayService) resolveChannelPricing(ctx context.Context, billingModel
 	return nil
 }
 
-// calculateImageCost 计算图片生成费用：渠道级别定价优先，否则走按次计费。
+// calculateImageCost 按分组开关决定专用图片端点是否强制按张计费。
 func (s *GatewayService) calculateImageCost(
 	ctx context.Context,
 	result *ForwardResult,
@@ -1412,13 +1412,29 @@ func (s *GatewayService) calculateImageCost(
 	billingModel string,
 	multiplier float64,
 ) *CostBreakdown {
+	return s.calculateImageCostWithPolicy(ctx, result, apiKey, billingModel, multiplier, imageCountBillingApplies(apiKey, result.ImageEndpoint))
+}
+
+// Providers that only return files have no token usage to bill. They use the
+// same per-image path as an Images endpoint with count billing enabled.
+func (s *GatewayService) calculateImageCostWithPolicy(ctx context.Context, result *ForwardResult, apiKey *APIKey, billingModel string, multiplier float64, forcePerImage bool) *CostBreakdown {
 	sizeTier := NormalizeImageBillingTierOrDefault(result.ImageSize)
-	forcePerImage := imageCountBillingApplies(apiKey, result.ImageEndpoint)
 	resolved := s.resolveChannelPricing(ctx, billingModel, apiKey)
+	// A card with only some size tiers has no price for the other sizes.
+	// Keep an explicit zero, including a free default, distinct from a miss.
+	pricedForSize := func(p *ResolvedPricing, contextTokens int) bool {
+		if p.Mode != BillingModePerRequest && p.Mode != BillingModeImage {
+			return false
+		}
+		if !forcePerImage || p.channelPricing.PerRequestPrice != nil || s.resolver.GetRequestTierPrice(p, sizeTier) != nil {
+			return true
+		}
+		iv := FindMatchingInterval(p.RequestTiers, contextTokens)
+		return iv != nil && iv.PerRequestPrice != nil
+	}
 	// 分组定价只有按次/图片模式才能按张结算。token 模式缺少 token 输入时会算出
 	// $0，必须回落到分组图片价或默认图片价，避免开关开启后图片完全免费。
-	if resolved != nil && resolved.Source == PricingSourceGroup &&
-		(resolved.Mode == BillingModePerRequest || resolved.Mode == BillingModeImage) {
+	if resolved != nil && resolved.Source == PricingSourceGroup && pricedForSize(resolved, 0) {
 		gid := apiKey.Group.ID
 		cost, err := s.billingService.CalculateCostUnified(CostInput{
 			Ctx: ctx, Model: billingModel, GroupID: &gid, Group: apiKey.Group,
@@ -1434,16 +1450,20 @@ func (s *GatewayService) calculateImageCost(
 	if apiKeyHasConfiguredImagePrice(apiKey, sizeTier) {
 		return s.billingService.CalculateImageCost(billingModel, sizeTier, result.ImageCount, groupConfig, multiplier)
 	}
+	// A group token card (or a missing size) can mask a valid channel price
+	// in Resolve. For count billing, look up the channel without that card.
+	if forcePerImage && resolved != nil && resolved.Source == PricingSourceGroup {
+		resolved = s.resolver.Resolve(ctx, PricingInput{Model: billingModel, GroupID: &apiKey.Group.ID})
+	}
 	if resolved != nil && resolved.Source == PricingSourceChannel {
 		tokens := UsageTokens{
 			InputTokens:       result.Usage.InputTokens,
 			OutputTokens:      result.Usage.OutputTokens,
 			ImageOutputTokens: result.Usage.ImageOutputTokens,
 		}
-		switch {
-		case resolved.Mode == BillingModePerRequest || resolved.Mode == BillingModeImage:
-			// 按次/图片模式按请求张数结算。Tokens 不参与计价，但尺寸档未命中时
-			// calculatePerRequestCost 要用它匹配按上下文分档的单价，不能省略。
+		// Even count billing needs token counts for context tiers when a size
+		// price is absent. Only token-based charges depend on the switch.
+		if !forcePerImage || pricedForSize(resolved, tokens.InputTokens) {
 			gid := apiKey.Group.ID
 			cost, err := s.billingService.CalculateCostUnified(CostInput{
 				Ctx:             ctx,
@@ -1463,29 +1483,7 @@ func (s *GatewayService) calculateImageCost(
 				return &CostBreakdown{ActualCost: 0}
 			}
 			return cost
-		case !forcePerImage:
-			// token 模式且开关未强制按张：保持原 token 计费。
-			gid := apiKey.Group.ID
-			cost, err := s.billingService.CalculateCostUnified(CostInput{
-				Ctx:             ctx,
-				Model:           billingModel,
-				GroupID:         &gid,
-				Group:           apiKey.Group,
-				Tokens:          tokens,
-				RequestCount:    result.ImageCount,
-				SizeTier:        sizeTier,
-				ReasoningEffort: optionalStringValue(result.ReasoningEffort),
-				RateMultiplier:  multiplier,
-				Resolver:        s.resolver,
-				Resolved:        resolved,
-			})
-			if err != nil {
-				logger.LegacyPrintf("service.gateway", "Calculate image token cost failed: %v", err)
-				return &CostBreakdown{ActualCost: 0}
-			}
-			return cost
 		}
-		// token 模式 + 开关强制按张：跳过 token 分支，落到下面的按张计费。
 	}
 
 	return s.billingService.CalculateImageCost(billingModel, sizeTier, result.ImageCount, groupConfig, multiplier)

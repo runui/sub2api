@@ -17,7 +17,10 @@ func TestFalProfilePersistence(t *testing.T) {
 	repo := NewAccountRepository(testEntClient(t), integrationDB, nil).(*accountRepository)
 	p := falmodel.Profile{Endpoint: "owner/media/edit", Output: "image", PromptField: "prompt", ImageField: "image_urls", ImageArray: true, ResultPath: "images.0",
 		Options: falmodel.Options{MaxPromptChars: 32000}, Fixed: map[string]any{"num_images": float64(1), "sync_mode": false}}
-	t.Cleanup(func() { require.NoError(t, repo.DeleteFalProfile(ctx, p.Endpoint)) })
+	t.Cleanup(func() {
+		_, err := integrationDB.ExecContext(ctx, `DELETE FROM fal_model_profiles WHERE endpoint IN ('owner/media/edit', 'owner/movie/edit')`)
+		require.NoError(t, err)
+	})
 	require.NoError(t, repo.SaveFalProfile(ctx, p))
 	all, err := repo.ListFalProfiles(ctx, nil)
 	require.NoError(t, err)
@@ -31,6 +34,12 @@ func TestFalProfilePersistence(t *testing.T) {
 	got, err = repo.ListFalProfiles(ctx, []string{"owner/other"})
 	require.NoError(t, err)
 	require.Empty(t, got)
+	require.NoError(t, repo.DeleteFalProfile(ctx, p.Endpoint))
+	got, err = repo.ListFalProfiles(ctx, []string{p.Endpoint})
+	require.NoError(t, err)
+	require.Equal(t, []falmodel.Profile{p}, got, "manual deletion cannot evict a cached image contract")
+	p.Endpoint, p.Output, p.ResultPath = "owner/movie/edit", "video", "video"
+	require.NoError(t, repo.SaveFalProfile(ctx, p))
 	require.NoError(t, repo.DeleteFalProfile(ctx, p.Endpoint))
 	got, err = repo.ListFalProfiles(ctx, []string{p.Endpoint})
 	require.NoError(t, err)

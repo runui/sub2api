@@ -1,8 +1,10 @@
 package service
 
 import (
+	"context"
 	"encoding/base64"
 	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -22,7 +24,7 @@ func falImageField(name string) bool {
 	return false
 }
 
-// Reject client-controlled Queue flags and unpriced native options. In
+// Reject client-controlled Queue flags and unknown native options. In
 // particular the shared JSON parser otherwise coerces fractional n to int.
 func validateFalImageJSON(body []byte, req *OpenAIImagesRequest) error {
 	var err error
@@ -117,28 +119,29 @@ func ParseFalImagesRequest(c *gin.Context, body []byte) (VideoTaskRequest, strin
 	return req, firstNonEmpty(p.ResponseFormat, "url"), nil
 }
 
-// Resolve the Images size before validation and quoting. Only a declared
-// size, exact aspect ratio and matching resolution can reach the wire.
-func (p falVideoProfile) resolveImageSize(size string, input *falvideo.Input) error {
+// Return a native image_size when possible. Otherwise populate the resolution
+// and aspect ratio to validate against the model's alternatives. A single
+// request must never send both selectors, even when both have defaults.
+func (p falVideoProfile) resolveImageSize(size string, input *falvideo.Input) (any, error) {
 	if size == "" || size == "auto" {
-		return nil
+		return nil, nil
 	}
 	invalid := fmt.Errorf("%w: unsupported size for this model", ErrVideoTaskInvalid)
 	if input.Resolution != "" || input.AspectRatio != "" {
-		return invalid
+		return nil, invalid
 	}
 	if slices.Contains(p.Resolutions, size) {
 		input.Resolution = size
-		return nil
+		return nil, nil
+	}
+	if p.ImageSize != nil {
+		if encoded, ok := p.ImageSize.Encode(size); ok {
+			return encoded, nil
+		}
 	}
 	w, h, ok := falmodel.PixelSize(size)
-	if !ok {
-		return invalid
-	}
-	// A disabled pixel pair must not inherit the auto price, even when the
-	// provider's pinned default happens to have the same dimensions.
-	if len(p.ImageSizes) != 0 || len(p.AspectRatios) == 0 && p.DefaultResolution == "" {
-		return invalid
+	if !ok || len(p.AspectRatios) == 0 && p.DefaultResolution == "" {
+		return nil, invalid
 	}
 	if len(p.AspectRatios) > 0 {
 		a, b := w, h
@@ -147,12 +150,58 @@ func (p falVideoProfile) resolveImageSize(size string, input *falvideo.Input) er
 		}
 		input.AspectRatio = fmt.Sprintf("%d:%d", w/a, h/a)
 	} else if w != h {
-		return invalid
+		return nil, invalid
 	}
 	if p.DefaultResolution != "" {
 		input.Resolution = strconv.FormatFloat(float64(max(w, h))/1024, 'f', -1, 64) + "k"
 	}
-	return nil
+	return nil, nil
+}
+
+// Quote the public model before enqueueing. Prefer explicit dimensions, then
+// the actual resolution or pinned default sent to fal. Unknown sizes follow
+// the shared Images default. The completion worker never re-prices a task.
+func (s *FalVideoService) quoteImage(ctx context.Context, req VideoTaskRequest, profile falVideoProfile, input falvideo.Input, multiplier float64) (string, *CostBreakdown, error) {
+	if s.gateway == nil || s.gateway.billingService == nil {
+		return "", nil, ErrVideoTaskTemporarilyUnavailable
+	}
+	size := req.ImageSize
+	if size == "" || size == "auto" {
+		size = input.Resolution
+		if size == "" {
+			switch v := profile.FixedFields["image_size"].(type) {
+			case string:
+				size = v
+			case map[string]any:
+				size = fmt.Sprintf("%vx%v", v["width"], v["height"])
+			}
+		}
+	}
+	result := &ForwardResult{ImageCount: 1, ImageSize: falImageBillingTier(size), ImageEndpoint: true}
+	cost := s.gateway.calculateImageCostWithPolicy(ctx, result, req.APIKey, req.Model, multiplier, true)
+	if cost == nil || cost.BillingMode == "" || cost.ActualCost < 0 || math.IsNaN(cost.ActualCost) || math.IsInf(cost.ActualCost, 0) {
+		return "", nil, ErrVideoTaskTemporarilyUnavailable
+	}
+	cost.ActualCost = QuantizeUsageBillingAmount(cost.ActualCost)
+	return size, cost, nil
+}
+
+func falImageBillingTier(size string) string {
+	return NormalizeImageBillingTierOrDefault(falImageBillingSize(size))
+}
+
+// Normalize fal presets and fractional resolutions for both quoting and usage
+// reporting. Preserve unknown presets so the shared resolver marks them as
+// defaults when the output file doesn't include dimensions.
+func falImageBillingSize(size string) string {
+	v := strings.TrimPrefix(strings.ToLower(size), "auto_")
+	if k, ok := strings.CutSuffix(v, "k"); ok {
+		if n, err := strconv.ParseFloat(k, 64); err == nil && n > 0 && n <= 16384 {
+			edge := int(math.Ceil(n * 1024))
+			return fmt.Sprintf("%dx%d", edge, edge)
+		}
+	}
+	return size
 }
 
 // Only expose a verified provider result, never the queue reference or key.

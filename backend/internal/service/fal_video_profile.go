@@ -8,6 +8,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/falmodel"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/falvideo"
 )
 
@@ -24,7 +25,7 @@ type falVideoProfile struct {
 	Deployment                      string
 	ImageAsArray                    bool
 	ImageOptional                   bool
-	ImageSizes                      map[string]any
+	ImageSize                       *falmodel.ImageSize
 	OutputFormats                   []string
 	Durations                       []int
 	DefaultDuration                 int
@@ -121,30 +122,13 @@ func prepareFalMedia(model string, req VideoTaskRequest, profiles falVideoRegist
 	if !slices.Contains(profile.Durations, input.Duration) {
 		return profile, input, nil, fmt.Errorf("%w: duration must be one of %v", ErrVideoTaskInvalid, profile.Durations)
 	}
+	var imageSize any
 	if profile.Output == "image" {
 		input.Resolution = strings.ToLower(input.Resolution)
-		if err := profile.resolveImageSize(req.ImageSize, &input); err != nil {
+		imageSize, err = profile.resolveImageSize(req.ImageSize, &input)
+		if err != nil {
 			return profile, input, nil, err
 		}
-	}
-	if input.Resolution == "" {
-		input.Resolution = profile.DefaultResolution
-	}
-	if input.Resolution != "" && len(profile.Resolutions) == 1 && profile.Resolutions[0] == "" {
-		return profile, input, nil, fmt.Errorf("%w: omit resolution; this endpoint chooses the output size", ErrVideoTaskInvalid)
-	}
-	if !slices.Contains(profile.Resolutions, input.Resolution) {
-		return profile, input, nil, fmt.Errorf("%w: resolution must be one of %v", ErrVideoTaskInvalid, profile.Resolutions)
-	}
-	if input.AspectRatio == "" {
-		input.AspectRatio = profile.DefaultAspectRatio
-	}
-	if (input.AspectRatio != "" || len(profile.AspectRatios) != 0) && !slices.Contains(profile.AspectRatios, input.AspectRatio) {
-		return profile, input, nil, fmt.Errorf("%w: unsupported aspect_ratio", ErrVideoTaskInvalid)
-	}
-	spec := falVideoSpecFromInput(input)
-	if !profile.allowsSpec(spec) {
-		return profile, input, nil, fmt.Errorf("%w: unsupported resolution and duration combination", ErrVideoTaskInvalid)
 	}
 	// Only send fields the endpoint understands; defaults that change the cost
 	// (such as optional audio) are pinned by its contract, not by the client.
@@ -155,8 +139,10 @@ func prepareFalMedia(model string, req VideoTaskRequest, profiles falVideoRegist
 	for key, value := range profile.FixedFields {
 		payload[key] = value
 	}
-	if size, ok := profile.ImageSizes[input.Resolution]; ok {
-		payload["image_size"] = size
+	if imageSize != nil {
+		payload["image_size"] = imageSize
+	} else if err := profile.encodeOutputSpec(&input, payload); err != nil {
+		return profile, input, nil, err
 	}
 	if req.OutputFormat != "" {
 		// Standard Images normalizes case, but fal enums are case sensitive.
@@ -174,12 +160,6 @@ func prepareFalMedia(model string, req VideoTaskRequest, profiles falVideoRegist
 	case "integer":
 		payload["duration"] = input.Duration
 	}
-	if profile.SendResolution {
-		payload["resolution"] = input.Resolution
-	}
-	if profile.SendAspect {
-		payload["aspect_ratio"] = input.AspectRatio
-	}
 	if profile.ImageField != "" && input.ImageURL != "" {
 		// Reference endpoints accept a list. The gateway validates and bills one image.
 		if profile.ImageAsArray {
@@ -188,11 +168,41 @@ func prepareFalMedia(model string, req VideoTaskRequest, profiles falVideoRegist
 			payload[profile.ImageField] = input.ImageURL
 		}
 	}
-	if profile.EncodeSpec != nil {
-		profile.EncodeSpec(payload, spec)
-	}
 	body, err := json.Marshal(payload)
 	return profile, input, body, err
+}
+
+// Apply defaults only when the model's resolution/aspect selector is in use.
+func (p falVideoProfile) encodeOutputSpec(input *falvideo.Input, payload map[string]any) error {
+	if input.Resolution == "" {
+		input.Resolution = p.DefaultResolution
+	}
+	if input.Resolution != "" && len(p.Resolutions) == 1 && p.Resolutions[0] == "" {
+		return fmt.Errorf("%w: omit resolution; this endpoint chooses the output size", ErrVideoTaskInvalid)
+	}
+	if !slices.Contains(p.Resolutions, input.Resolution) {
+		return fmt.Errorf("%w: resolution must be one of %v", ErrVideoTaskInvalid, p.Resolutions)
+	}
+	if input.AspectRatio == "" {
+		input.AspectRatio = p.DefaultAspectRatio
+	}
+	if (input.AspectRatio != "" || len(p.AspectRatios) != 0) && !slices.Contains(p.AspectRatios, input.AspectRatio) {
+		return fmt.Errorf("%w: unsupported aspect_ratio", ErrVideoTaskInvalid)
+	}
+	spec := falVideoSpecFromInput(*input)
+	if !p.allowsSpec(spec) {
+		return fmt.Errorf("%w: unsupported resolution and duration combination", ErrVideoTaskInvalid)
+	}
+	if p.SendResolution {
+		payload["resolution"] = input.Resolution
+	}
+	if p.SendAspect {
+		payload["aspect_ratio"] = input.AspectRatio
+	}
+	if p.EncodeSpec != nil {
+		p.EncodeSpec(payload, spec)
+	}
+	return nil
 }
 
 func falVideoResultAt(body json.RawMessage, path []string) (falvideo.Result, error) {

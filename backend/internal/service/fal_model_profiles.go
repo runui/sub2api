@@ -3,7 +3,9 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"slices"
 	"strings"
@@ -28,7 +30,7 @@ func compileFalProfile(p falmodel.Profile) falVideoProfile {
 	o := p.Options
 	profile := falVideoProfile{Endpoint: p.Endpoint, Deployment: p.Deployment, Version: p.Version(), ResultPath: strings.Split(p.ResultPath, "."),
 		Output: p.Output, PromptField: p.PromptField, ImageField: p.ImageField, ImageAsArray: p.ImageArray, VideoField: p.VideoField,
-		ImageOptional: p.ImageOptional, OutputFormats: p.OutputFormats,
+		ImageOptional: p.ImageOptional, ImageSize: p.ImageSize, OutputFormats: p.OutputFormats,
 		MinPromptChars: p.MinPromptChars, MaxPromptChars: o.MaxPromptChars, FixedFields: p.Fixed, DurationEncoding: p.DurationEncoding,
 		Durations: o.Durations, AspectRatios: o.AspectRatios, SendAspect: len(o.AspectRatios) > 0}
 	if len(profile.Durations) == 0 {
@@ -42,20 +44,6 @@ func compileFalProfile(p falmodel.Profile) falVideoProfile {
 	// and public resolution names use the gateway's lowercase convention.
 	if len(o.Resolutions) == 0 {
 		profile.Resolutions = []string{""}
-		// Preserve the original auto price and fixed default. Every explicit
-		// preset or pixel pair is a separate tier, never an auto fallback.
-		if p.Output == "image" && len(o.ImageSizes) > 0 {
-			profile.ImageSizes = make(map[string]any, len(o.ImageSizes))
-			for _, size := range o.ImageSizes {
-				key := strings.ToLower(size)
-				profile.Resolutions = append(profile.Resolutions, key)
-				if w, h, ok := falmodel.PixelSize(key); ok && !slices.Contains(p.LiteralSizes, size) {
-					profile.ImageSizes[key] = map[string]int{"width": w, "height": h}
-				} else {
-					profile.ImageSizes[key] = size
-				}
-			}
-		}
 	} else {
 		wire := make(map[string]string, len(o.Resolutions))
 		for _, v := range o.Resolutions {
@@ -137,6 +125,67 @@ type FalProfilePreview struct {
 	Saved   *falmodel.Options `json:"saved,omitempty"`
 }
 
+// A mapping is the only opt-in needed for image models. Fetch each missing
+// contract once on save, before the mapping becomes visible to the gateway.
+// Neither discovery nor inference performs a catalog-wide schema refresh.
+func (s *adminServiceImpl) prepareFalMappings(ctx context.Context, account *Account) error {
+	if account.Platform != PlatformFal {
+		return nil
+	}
+	var ids []string
+	for public, id := range stringMappingFromRaw(account.Credentials["model_mapping"]) {
+		id = strings.TrimSpace(id)
+		if public != "" && !strings.Contains(public, "*") && !falBuiltin(id) && falvideo.ValidEndpointID(id) {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	repo, ok := s.accountRepo.(FalProfileRepository)
+	if !ok {
+		return fmt.Errorf("fal profiles unavailable")
+	}
+	ids = dedupeAndSortModelIDs(ids)
+	saved, err := repo.ListFalProfiles(ctx, ids)
+	if err != nil {
+		return err
+	}
+	cached := make(map[string]bool, len(saved))
+	for _, p := range saved {
+		cached[p.Endpoint] = true
+	}
+	// Do not mutate the account's association while resolving a changed proxy.
+	upstream := *account
+	for _, id := range ids {
+		if cached[id] {
+			continue
+		}
+		if upstream.ProxyID != nil && *upstream.ProxyID > 0 && upstream.Proxy == nil {
+			upstream.Proxy, err = s.proxyRepo.GetByID(ctx, *upstream.ProxyID)
+			if err != nil {
+				return err
+			}
+		}
+		p, err := s.accountTestService.inspectFalProfile(ctx, &upstream, id)
+		if err != nil {
+			// The account editor needs the offending mapping even for a bulk
+			// save. Never include raw upstream response bodies or credentials.
+			var syncErr *UpstreamModelSyncError
+			if errors.As(err, &syncErr) {
+				return infraerrors.Newf(http.StatusBadGateway, "FAL_SCHEMA_UNAVAILABLE", "fal model %s: %s", id, syncErr.SafeMessage()).WithCause(err)
+			}
+			return infraerrors.Newf(infraerrors.Code(err), infraerrors.Reason(err), "fal model %s: %s", id, infraerrors.Message(err)).WithCause(err)
+		}
+		if p.Output == "image" {
+			if err := repo.SaveFalProfile(ctx, p); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // Fetch exactly one endpoint on demand. A full catalog sync must not fan out
 // to thousands of schema requests or silently enable any new model.
 func (s *AccountTestService) inspectFalProfile(ctx context.Context, account *Account, id string) (falmodel.Profile, error) {
@@ -180,6 +229,9 @@ func (s *AccountTestService) PreviewFalProfile(ctx context.Context, account *Acc
 	if err != nil {
 		return nil, err
 	}
+	if p.Output == "image" {
+		return nil, infraerrors.BadRequest("INVALID_FAL_ENDPOINT", "Image models are managed through account mappings")
+	}
 	out := &FalProfilePreview{Profile: p, Version: p.Version()}
 	repo, ok := s.accountRepo.(FalProfileRepository)
 	if !ok {
@@ -202,6 +254,9 @@ func (s *AccountTestService) SaveFalProfile(ctx context.Context, account *Accoun
 	p, err := s.inspectFalProfile(ctx, account, id)
 	if err != nil {
 		return err
+	}
+	if p.Output == "image" {
+		return infraerrors.BadRequest("INVALID_FAL_ENDPOINT", "Image models are managed through account mappings")
 	}
 	if version != p.Version() {
 		return infraerrors.BadRequest("FAL_SCHEMA_CHANGED", "Reload the changed fal schema")

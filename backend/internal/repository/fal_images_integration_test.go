@@ -22,9 +22,9 @@ import (
 	entsql "entgo.io/ent/dialect/sql"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/config"
-	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/handler"
-	"github.com/Wei-Shaw/sub2api/internal/pkg/falmodel"
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/tlsfingerprint"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/videotask"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/server/routes"
@@ -40,10 +40,34 @@ type falImageQueue struct {
 	service.HTTPUpstream
 	mu             sync.Mutex
 	posts          []string
+	schemas        []string
 	failNextUpload bool
 }
 
 const falIntegrationPNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII="
+
+func (q *falImageQueue) DoWithTLS(req *http.Request, _ string, _ int64, _ int, _ *tlsfingerprint.Profile) (*http.Response, error) {
+	if req.URL.Host != "api.fal.ai" || req.URL.Query().Get("expand") != "openapi-3.0" || req.Header.Get("Authorization") != "Key test-key" {
+		return nil, fmt.Errorf("unexpected schema request")
+	}
+	id := req.URL.Query().Get("endpoint_id")
+	q.schemas = append(q.schemas, id)
+	category, image := "text-to-image", ""
+	if id == "owner/edit" {
+		category, image = "image-to-image", `,"image_urls":{"type":"array","items":{"type":"string"}}`
+	}
+	if id == "owner/pair" {
+		category, image = "image-to-image", `,"image_urls":{"type":"array","minItems":2,"items":{"type":"string"}}`
+	}
+	response := fmt.Sprintf(`{"models":[{"endpoint_id":%q,"metadata":{"status":"active","category":%q},"openapi":{
+		"paths":{
+			"/app":{"post":{"requestBody":{"content":{"application/json":{"schema":{"properties":{
+				"prompt":{"type":"string"},"image_size":{"type":"object","properties":{"width":{"type":"integer"},"height":{"type":"integer"}}}%s}}}}}}},
+			"/app/requests/{request_id}":{"get":{"responses":{"200":{"content":{"application/json":{"schema":{"properties":{
+				"images":{"type":"array","items":{"properties":{"url":{"type":"string"}}}}}}}}}}}}
+		}}}]}`, id, category, image)
+	return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(response))}, nil
+}
 
 func (*falImageQueue) RoundTrip(req *http.Request) (*http.Response, error) {
 	if req.URL.String() != "https://v3.fal.media/out.png" || req.Header.Get("Authorization") != "" {
@@ -107,26 +131,39 @@ func TestFalImagesGatewaySettlement(t *testing.T) {
 	user := mustCreateUser(t, client, &service.User{Balance: 0.75})
 	group := mustCreateGroup(t, client, &service.Group{Name: "art", Platform: service.PlatformComposite, RateMultiplier: 1})
 	key := mustCreateApiKey(t, client, &service.APIKey{UserID: user.ID, GroupID: &group.ID, Quota: 0.75})
-	account := mustCreateAccount(t, client, &service.Account{Name: "images", Platform: service.PlatformFal, Type: service.AccountTypeAPIKey,
-		Credentials: map[string]any{"api_key": "test-key", "model_mapping": map[string]string{"generate": "owner/art", "edit": "owner/edit"}}})
+	cfg := &config.Config{RunMode: config.RunModeStandard, Gateway: config.GatewayConfig{MaxBodySize: 1 << 20}}
+	queue := &falImageQueue{failNextUpload: true}
 	accounts := NewAccountRepository(client, db, nil)
-	require.NoError(t, accounts.BindGroups(ctx, account.ID, []int64{group.ID}))
-	rules := domain.VideoModelBillingRules{}
-	for _, endpoint := range []string{"owner/art", "owner/edit"} {
-		p := falmodel.Profile{Endpoint: endpoint, Output: "image", PromptField: "prompt", ResultPath: "images.0", Options: falmodel.Options{ImageSizes: []string{"1024x1024"}}}
-		if endpoint == "owner/edit" {
-			p.ImageField, p.ImageArray = "image_urls", true
-		}
-		require.NoError(t, accounts.(service.FalProfileRepository).SaveFalProfile(ctx, p))
-		rules[endpoint] = domain.VideoModelBillingRule{Unit: "generation", Rates: map[string]float64{"1024x1024": 0.25}}
-	}
-	require.NoError(t, client.Group.UpdateOneID(group.ID).SetAllowImageGeneration(true).SetVideoModelBillingRules(rules).Exec(ctx))
+	inspector := service.NewAccountTestService(accounts, nil, nil, nil, nil, queue, cfg, nil)
+	admin := service.NewAdminService(cfg, nil, NewAdminGroupRepository(client, db), NewAdminAccountRepository(client, db, nil), nil, nil, nil, nil, nil, nil, nil, nil, nil, client, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, inspector)
+	account, err := admin.CreateAccount(ctx, &service.CreateAccountInput{Name: "images", Platform: service.PlatformFal, Type: service.AccountTypeAPIKey,
+		Concurrency: 2, GroupIDs: []int64{group.ID}, Credentials: map[string]any{"api_key": "test-key", "model_mapping": map[string]any{"generate": "owner/art"}}})
+	require.NoError(t, err)
+	mapping := map[string]any{"generate": "owner/art", "edit": "owner/edit"}
+	_, err = admin.UpdateAccount(ctx, account.ID, &service.UpdateAccountInput{Credentials: map[string]any{"model_mapping": mapping}})
+	require.NoError(t, err)
+	mapping["extra"] = "owner/other"
+	_, err = admin.BulkUpdateAccounts(ctx, &service.BulkUpdateAccountsInput{AccountIDs: []int64{account.ID}, Credentials: map[string]any{"model_mapping": mapping}})
+	require.NoError(t, err)
+	require.Equal(t, []string{"owner/art", "owner/edit", "owner/other"}, queue.schemas)
+	// An incompatible endpoint must not replace a working mapping or become
+	// discoverable through a partially saved schema.
+	_, err = admin.UpdateAccount(ctx, account.ID, &service.UpdateAccountInput{Credentials: map[string]any{"model_mapping": map[string]any{"edit": "owner/pair"}}})
+	require.Equal(t, "UNSUPPORTED_FAL_SCHEMA", infraerrors.Reason(err))
+	require.Contains(t, infraerrors.Message(err), "owner/pair")
+	saved, err := admin.GetAccount(ctx, account.ID)
+	require.NoError(t, err)
+	require.Equal(t, mapping, saved.Credentials["model_mapping"])
+	var cached bool
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM fal_model_profiles WHERE endpoint='owner/pair')`).Scan(&cached))
+	require.False(t, cached)
+	require.NoError(t, client.Group.UpdateOneID(group.ID).SetAllowImageGeneration(true).SetImageRateIndependent(true).
+		SetImageRateMultiplier(2).SetImagePrice1k(.125).SetImagePrice2k(0).Exec(ctx))
 	routeRepo := NewCompositeModelRouteRepository(client)
 	for public, target := range map[string]string{"public": "generate", "retouch": "edit"} {
 		require.NoError(t, routeRepo.Create(ctx, &service.CompositeModelRoute{GroupID: group.ID, PublicModel: public, UpstreamModel: target,
 			MatchType: service.CompositeRouteMatchExact, TargetPlatform: service.PlatformFal, Endpoint: service.CompositeRouteEndpointImages, Enabled: true}))
 	}
-	cfg := &config.Config{RunMode: config.RunModeStandard, Gateway: config.GatewayConfig{MaxBodySize: 1 << 20}}
 	rdb := testRedis(t)
 	resolver := service.NewCompositeRouteResolver(routeRepo)
 	users, keyRepo := NewUserRepository(client, db), NewAPIKeyRepository(client, db)
@@ -135,9 +172,9 @@ func TestFalImagesGatewaySettlement(t *testing.T) {
 	billing := service.NewBillingCacheService(NewBillingCache(rdb), users, nil, keyRepo, nil, rates, cfg, nil)
 	t.Cleanup(billing.Stop)
 	concurrency := service.NewConcurrencyService(NewConcurrencyCache(rdb, 30, 60))
-	gateway := service.NewGatewayService(accounts, nil, nil, nil, nil, nil, rates, nil, cfg, nil, nil, nil, nil, nil,
-		nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, resolver, nil, nil)
-	queue := &falImageQueue{failNextUpload: true}
+	pricing := service.NewBillingService(cfg, nil)
+	gateway := service.NewGatewayService(accounts, nil, nil, nil, nil, nil, rates, nil, cfg, nil, nil, pricing, nil, nil,
+		nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, service.NewModelPricingResolver(nil, pricing), resolver, nil, nil)
 	fal := service.ProvideFalVideoService(db, accounts, queue, NewVideoTaskBillingRepository(db), NewUsageLogRepository(client, db), billing, keys, concurrency, gateway)
 	t.Cleanup(fal.Stop)
 	images := handler.NewOpenAIGatewayHandler(nil, concurrency, billing, keys, nil, nil, nil, nil, cfg)
@@ -157,8 +194,6 @@ func TestFalImagesGatewaySettlement(t *testing.T) {
 		require.Equal(t, want, w.Code, w.Body.String())
 		if want == http.StatusOK {
 			require.Contains(t, w.Body.String(), "https://v3.fal.media/out.png")
-		} else if want == http.StatusBadRequest {
-			require.Contains(t, w.Body.String(), "media_price_missing")
 		} else if want == http.StatusBadGateway {
 			require.Contains(t, w.Body.String(), "invalid_image_output")
 		} else if want == http.StatusAccepted {
@@ -166,9 +201,12 @@ func TestFalImagesGatewaySettlement(t *testing.T) {
 		}
 		return w.Header().Get("X-Media-Request-Id")
 	}
-	// A direct account mapping must reach the same price gate without a route.
-	// Only the explicit pixel pair is priced, so auto must not submit a job.
-	post("/v1/images/generations", "application/json", "missing-price", []byte(`{"model":"generate","prompt":"sea"}`), http.StatusBadRequest)
+	// A direct mapping with no dimensions uses the configured free 2K tier.
+	free := post("/v1/images/generations", "application/json", "free", []byte(`{"model":"generate","prompt":"sea"}`), http.StatusOK)
+	var captured bool
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT t.billing_state='captured' AND t.quoted_amount_usd=0 AND l.billing_tier='2K'
+		AND l.actual_cost=0 AND l.total_cost=0 FROM video_tasks t JOIN usage_logs l ON t.id=l.request_id WHERE t.id=$1`, free).Scan(&captured))
+	require.True(t, captured)
 	generate := []byte(`{"model":"public","prompt":"sea","size":"1024x1024"}`)
 	id := post("/v1/images/generations", "application/json", "one", generate, 200)
 	require.True(t, videotask.IsID(id))
@@ -247,15 +285,18 @@ func TestFalImagesGatewaySettlement(t *testing.T) {
 	post("/v1/images/generations/async", "application/json", "one", generate, http.StatusTooManyRequests)
 	queue.mu.Lock()
 	defer queue.mu.Unlock()
-	require.Len(t, queue.posts, 4) // Three generated images and one failed job.
-	require.JSONEq(t, `{"prompt":"sea","image_size":{"width":1024,"height":1024}}`, queue.posts[0])
-	require.JSONEq(t, `{"prompt":"night","image_size":{"width":1024,"height":1024},"image_urls":["data:image/png;base64,`+falIntegrationPNG+`"]}`, queue.posts[2])
-	require.JSONEq(t, queue.posts[2], queue.posts[3])
+	require.Len(t, queue.posts, 5) // One free image, three paid images and one failed job.
+	require.JSONEq(t, `{"prompt":"sea"}`, queue.posts[0])
+	require.JSONEq(t, `{"prompt":"sea","image_size":{"width":1024,"height":1024}}`, queue.posts[1])
+	require.JSONEq(t, `{"prompt":"night","image_size":{"width":1024,"height":1024},"image_urls":["data:image/png;base64,`+falIntegrationPNG+`"]}`, queue.posts[3])
+	require.JSONEq(t, queue.posts[3], queue.posts[4])
 	for requestID, model := range map[string]string{id: "public", edit: "retouch", result.MediaRequestID: "retouch"} {
 		var count int
 		require.NoError(t, db.QueryRowContext(ctx, `SELECT COUNT(*) FROM usage_logs l JOIN video_tasks t ON t.id=l.request_id
 			WHERE t.id=$1 AND t.model=$2 AND t.billing_state='captured' AND l.requested_model=$2 AND l.image_count=1
-			AND l.inbound_endpoint=t.inbound_endpoint AND l.actual_cost=0.25 AND l.billing_tier='1024x1024'`, requestID, model).Scan(&count))
+			AND l.inbound_endpoint=t.inbound_endpoint AND l.actual_cost=0.25 AND l.billing_tier='1K'
+			AND l.total_cost=0.125 AND l.rate_multiplier=2 AND t.quoted_base_usd=l.total_cost
+			AND t.rate_multiplier=l.rate_multiplier AND t.quoted_amount_usd=l.actual_cost`, requestID, model).Scan(&count))
 		require.Equal(t, 1, count)
 	}
 	var inbound string

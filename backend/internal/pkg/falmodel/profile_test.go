@@ -108,16 +108,18 @@ func TestInferImageSizeLimitsAndPresetOptions(t *testing.T) {
 	require.Equal(t, []string{"png", "jpeg"}, p.OutputFormats)
 	require.Equal(t, "auto_2K", p.Fixed["image_size"])
 	require.Equal(t, float64(1), p.Fixed["max_images"])
-	require.Contains(t, p.Options.ImageSizes, "auto_1.5K")
-	require.Contains(t, p.Options.ImageSizes, "1536x1024")
-	for _, size := range []string{"auto", "512x512", "4096x4096", "720x1280", "1920x1080"} {
-		require.NotContains(t, p.Options.ImageSizes, size)
+	raw, err := json.Marshal(p)
+	require.NoError(t, err)
+	var cached Profile
+	require.NoError(t, json.Unmarshal(raw, &cached))
+	for _, size := range []string{"auto_1.5k", "1536x1024", "1440x1200"} {
+		_, ok := cached.ImageSize.Encode(size)
+		require.True(t, ok, size)
 	}
-	options := p.Options
-	options.ImageSizes = []string{"4096x4096"}
-	require.Error(t, p.Apply(options))
-	options.ImageSizes = nil
-	require.NoError(t, p.Apply(options))
+	for _, size := range []string{"512x512", "4096x4096", "720x1280", "1920x1080"} {
+		_, ok := cached.ImageSize.Encode(size)
+		require.False(t, ok, size)
+	}
 	_, err = Infer(p.Endpoint, "text-to-image", json.RawMessage(strings.Replace(doc, `"minimum":1}`, `"minimum":2}`, 1)))
 	require.Error(t, err)
 }
@@ -131,6 +133,14 @@ func TestInferImageSizeInheritedConstraintsAndLiteralPixels(t *testing.T) {
 			{"type":"string","enum":["1024x1024","2048x2048"]}]},"In":{`).Replace(queueDoc)
 	p, err := Infer("owner/image", "text-to-image", json.RawMessage(doc))
 	require.NoError(t, err)
-	require.Equal(t, []string{"1024x1024"}, p.LiteralSizes)
-	require.ElementsMatch(t, []string{"1024x1024", "1024x1536", "1536x1024"}, p.Options.ImageSizes)
+	v, ok := p.ImageSize.Encode("1024x1024")
+	require.True(t, ok)
+	require.Equal(t, "1024x1024", v)
+	v, ok = p.ImageSize.Encode("1024x1536")
+	require.True(t, ok)
+	require.Equal(t, map[string]int{"width": 1024, "height": 1536}, v)
+	for _, size := range []string{"1024x1535", "1536x2048", "2048x1024", "2048x2048"} {
+		_, ok = p.ImageSize.Encode(size)
+		require.False(t, ok, size)
+	}
 }

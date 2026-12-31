@@ -114,7 +114,7 @@
       @close="editingEndpoint = ''"
       @changed="reloadFalCatalog"
     />
-    <p v-if="manualCatalog && !accountId && discoveredCapabilities.length" class="mb-3 text-xs text-gray-500">{{ t('admin.accounts.falSaveAccount') }}</p>
+    <p v-if="!accountId && importable.size" class="mb-3 text-xs text-gray-500">{{ t('admin.accounts.falSaveAccount') }}</p>
 
     <!-- Quick Actions -->
     <div class="mb-4 flex flex-wrap gap-2">

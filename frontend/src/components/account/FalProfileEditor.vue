@@ -6,26 +6,19 @@
     <p v-if="error" class="break-words text-red-600" role="alert">{{ error }}</p>
     <template v-if="preview && profile">
       <div class="space-y-1 break-all rounded bg-gray-50 p-2 font-mono dark:bg-dark-700">
-        <template v-if="profile.output === 'image'">
-          <div v-if="!profile.image_field || profile.image_optional">/v1/images/generations</div>
-          <div v-if="profile.image_field">/v1/images/edits</div>
-          <div v-if="profile.output_formats?.length">output_format · {{ profile.output_formats.join(', ') }}</div>
-        </template>
         <div>{{ profile.output === 'video' ? '/v1/videos/generations' : `/v1/media/${profile.output}/generations` }}</div>
         <div>{{ inputs.join(' + ') }} → {{ profile.result_path }}.url</div>
         <div v-if="profile.duration_encoding">duration · {{ profile.duration_encoding }}</div>
         <div v-if="profile.fixed">{{ JSON.stringify(profile.fixed) }}</div>
       </div>
-      <p v-if="profile.output === 'image'" class="text-gray-500 dark:text-gray-400">{{ t('admin.accounts.falImagesHint') }}</p>
       <label class="block">{{ t('admin.accounts.falPromptLimit') }} ({{ profile.options.max_prompt_chars }})
         <input v-model.number="limit" class="input mt-1" type="number" :min="profile.min_prompt_chars || 1" :max="profile.options.max_prompt_chars" />
       </label>
-      <p v-if="fields.some(key => key !== 'image_sizes')" class="text-gray-500 dark:text-gray-400">{{ t('admin.accounts.falDefaults') }}</p>
+      <p v-if="fields.length" class="text-gray-500 dark:text-gray-400">{{ t('admin.accounts.falDefaults') }}</p>
       <div v-for="field in fields" :key="field" class="space-y-1">
         <label class="block">{{ t(`admin.accounts.falFields.${field}`) }}
           <input v-model="values[field]" class="input mt-1" @keydown.enter.prevent />
         </label>
-        <p v-if="field === 'image_sizes'" class="text-gray-500 dark:text-gray-400">{{ t('admin.accounts.falSizesHint') }}</p>
         <div class="break-words text-gray-500">{{ profile.options[field]?.join(', ') }}</div>
       </div>
     </template>
@@ -53,9 +46,9 @@ const error = ref('')
 const preview = ref<FalProfilePreview>()
 const profile = computed(() => preview.value?.profile)
 const limit = ref(0)
-const keys = ['durations', 'resolutions', 'aspect_ratios', 'image_sizes'] as const
+const keys = ['durations', 'resolutions', 'aspect_ratios'] as const
 const fields = computed(() => keys.filter(key => profile.value?.options[key]?.length))
-const values = ref({ durations: '', resolutions: '', aspect_ratios: '', image_sizes: '' })
+const values = ref({ durations: '', resolutions: '', aspect_ratios: '' })
 const inputs = computed(() => {
   const p = profile.value
   if (!p) return []
@@ -87,9 +80,6 @@ function save() {
   if (!result) return
   const options: FalProfileOptions = { max_prompt_chars: limit.value }
   for (const field of fields.value) {
-    // Older profiles only have the pinned default. Keep that restriction
-    // until the administrator explicitly enables more sizes and prices them.
-    if (field === 'image_sizes' && !values.value[field].trim()) continue
     const list = values.value[field].split(/[,，]/).map(s => s.trim())
     const allowed = result.profile.options[field]?.map(String)
     if (new Set(list).size !== list.length || list.some(v => !allowed?.includes(v))) {

@@ -19,6 +19,7 @@ func postgresStore(t *testing.T) (*Store, context.Context) {
 	must(t, applyTaskMigration(ctx, db, "257_video_tasks.sql"))
 	must(t, applyTaskMigration(ctx, db, "262_fal_model_profiles.sql"))
 	must(t, applyTaskMigration(ctx, db, "263_fal_image_ingress.sql"))
+	must(t, applyTaskMigration(ctx, db, "264_image_task_pricing.sql"))
 	return NewStore(db), ctx
 }
 
@@ -52,7 +53,10 @@ func postgresBeforeVideoTaskMigration(t *testing.T) (*sql.DB, context.Context) {
 	db, err := sql.Open("postgres", u.String())
 	must(t, err)
 	t.Cleanup(func() { _ = db.Close() })
-	_, err = db.ExecContext(ctx, `CREATE TABLE composite_model_routes (endpoint text, target_platform text); CREATE TABLE users (id bigint PRIMARY KEY, balance numeric(24,8), frozen_balance numeric(24,8), updated_at timestamptz)`)
+	_, err = db.ExecContext(ctx, `CREATE TABLE composite_model_routes (endpoint text, target_platform text);
+		CREATE TABLE users (id bigint PRIMARY KEY, balance numeric(24,8), frozen_balance numeric(24,8), updated_at timestamptz);
+		CREATE TABLE groups (id bigint PRIMARY KEY, video_model_billing_rules jsonb,
+			video_model_spec_prices jsonb, video_model_prices jsonb, updated_at timestamptz)`)
 	must(t, err)
 	must(t, applyTaskMigration(ctx, db, "255_create_fal_video_tasks.sql"))
 	return db, ctx
@@ -103,6 +107,46 @@ func TestStoreMigrationDiscardsOldTasksAndRefundsOnlyOutstandingHolds(t *testing
 	}
 }
 
+func TestImagePricingMigrationKeepsOtherMediaAndPendingQuotes(t *testing.T) {
+	db, ctx := postgresBeforeVideoTaskMigration(t)
+	for _, migration := range []string{"257_video_tasks.sql", "262_fal_model_profiles.sql", "263_fal_image_ingress.sql"} {
+		must(t, applyTaskMigration(ctx, db, migration))
+	}
+	_, err := db.ExecContext(ctx, `INSERT INTO fal_model_profiles (endpoint, profile) VALUES
+		('o/art', '{"endpoint":"o/art","output":"image"}'),
+		('o/movie', '{"endpoint":"o/movie","output":"video"}'),
+		('o/voice', '{"endpoint":"o/voice","output":"audio"}');
+		INSERT INTO groups (id, video_model_billing_rules) VALUES
+		(1, '{"o/art":{},"o/movie":{"unit":"second"},"o/voice":{}}'), (2, '{"o/art":{}}'), (3, NULL);
+		INSERT INTO groups (id, video_model_spec_prices, video_model_prices) VALUES
+		(4, '{"o/art":{"auto":1},"o/movie":{"720p-5s":2}}', 'null'),
+		(5, NULL, '{"o/art":{"1k":1},"o/movie":{"720p":2}}');
+		INSERT INTO video_tasks (id, user_id, api_key_id, group_id, account_id, model, endpoint, resolution, duration,
+			fingerprint, provider, profile_version, result_path, quoted_amount_usd, media_type, billing_state)
+		VALUES ('pending', 1, 2, 1, 3, 'art', 'o/art', '1k', 0, 'fp', 'fal', 'v1', 'images.0', .25, 'image', 'reserved')`)
+	must(t, err)
+	must(t, applyTaskMigration(ctx, db, "264_image_task_pricing.sql"))
+	var preserved bool
+	must(t, db.QueryRowContext(ctx, `SELECT
+		(SELECT array_agg(endpoint::text ORDER BY endpoint) FROM fal_model_profiles) = ARRAY['o/movie','o/voice'] AND
+		(SELECT video_model_billing_rules FROM groups WHERE id=1) = '{"o/movie":{"unit":"second"},"o/voice":{}}' AND
+		(SELECT video_model_billing_rules FROM groups WHERE id=2) = '{}' AND
+		(SELECT video_model_billing_rules IS NULL AND updated_at IS NULL FROM groups WHERE id=3) AND
+		(SELECT video_model_billing_rules IS NULL AND video_model_spec_prices='{"o/movie":{"720p-5s":2}}'
+			AND video_model_prices='null' FROM groups WHERE id=4) AND
+		(SELECT video_model_billing_rules IS NULL AND video_model_prices='{"o/movie":{"720p":2}}'
+			AND video_model_spec_prices IS NULL FROM groups WHERE id=5) AND
+		(SELECT billing_state='reserved' FROM video_tasks WHERE id='pending')`).Scan(&preserved))
+	if !preserved {
+		t.Fatal("migration changed unrelated rules, profiles or reservations")
+	}
+	got, err := scanTask(db.QueryRowContext(ctx, `SELECT `+taskColumns+` FROM video_tasks WHERE id='pending'`))
+	must(t, err)
+	if got.QuotedAmountUSD != .25 || got.QuotedBaseUSD != .25 || got.RateMultiplier != 1 || got.ResultPath != "images.0" {
+		t.Fatalf("lost pending task contract: %+v", got)
+	}
+}
+
 func must(t *testing.T, err error) {
 	t.Helper()
 	if err != nil {
@@ -150,11 +194,32 @@ func TestStoreKeepsImportedMediaContract(t *testing.T) {
 	task := sampleTask("image-task", "edit-1")
 	task.InboundEndpoint = "/v1/images/edits"
 	task.MediaType, task.Duration, task.Resolution, task.ResultPath = "image", 0, "", "images.0"
+	task.QuotedBaseUSD, task.RateMultiplier = .5, 2.5
 	createTask(t, s, ctx, task)
 	must(t, s.Accept(ctx, task.ID, []byte(`{"request_id":"job"}`)))
 	got := claimOne(t, s, ctx)
 	if got.MediaType != "image" || got.InboundEndpoint != task.InboundEndpoint || got.Duration != 0 || got.ResultPath != "images.0" || got.QuotedAmountUSD != task.QuotedAmountUSD {
 		t.Fatalf("unexpected stored contract: %+v", got)
+	}
+	if got.QuotedBaseUSD != task.QuotedBaseUSD || got.RateMultiplier != task.RateMultiplier {
+		t.Fatalf("unexpected price snapshot: %+v", got)
+	}
+}
+
+func TestStoreAllowsZeroQuoteOnlyForImages(t *testing.T) {
+	s, ctx := postgresStore(t)
+	for _, media := range []string{"video", "audio", "image"} {
+		task := sampleTask(media, media)
+		task.MediaType, task.QuotedAmountUSD = media, 0
+		task.QuotedBaseUSD, task.RateMultiplier = 1, 0
+		if media == "image" {
+			got := createTask(t, s, ctx, task)
+			if got.QuotedAmountUSD != 0 || got.QuotedBaseUSD != 1 || got.RateMultiplier != 0 {
+				t.Fatalf("unexpected free image: %+v", got)
+			}
+		} else if _, _, err := s.Create(ctx, task); err == nil {
+			t.Fatalf("accepted zero quote for %s", media)
+		}
 	}
 }
 

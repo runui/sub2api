@@ -382,7 +382,9 @@ func channelLookupPlatform(ctx context.Context, groupPlatform string) string {
 			return strings.TrimSpace(forcePlatform)
 		}
 		if groupPlatform == PlatformComposite {
-			if platform, ok := ResolvedTargetPlatformFromContext(ctx); ok {
+			// fal is a media route target without its own channel pricing platform.
+			// Use the group's normal lookup order for its public model names.
+			if platform, ok := ResolvedTargetPlatformFromContext(ctx); ok && platform != PlatformFal {
 				return platform
 			}
 		}

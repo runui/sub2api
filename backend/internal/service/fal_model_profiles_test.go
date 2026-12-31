@@ -50,41 +50,51 @@ const falSchemaImage = `{"models":[{"endpoint_id":"minimax/h3-image/edit","metad
  }}
 }}]}`
 
-func TestFalSchemaImportToQueuedImageAndRemoval(t *testing.T) {
+func TestFalImageMappingToQueuedImage(t *testing.T) {
 	const id = "minimax/h3-image/edit"
 	ctx := context.Background()
 	s, store, billing, usage, req := falVideoFixture()
 	r := &falSchemaRepo{falVideoTestAccounts: s.accounts.(falVideoTestAccounts)}
 	s.accounts = r
-	r.account.Credentials["model_mapping"] = map[string]any{req.Model: id}
-	upstream := &httpUpstreamRecorder{responses: []*http.Response{falVideoJSON(falSchemaImage), falVideoJSON(falSchemaImage), falVideoJSON(falSchemaImage), falVideoJSON(falSchemaImage)}}
+	s.gateway = falTestImageGateway()
+	r.account.Credentials["model_mapping"] = map[string]any{req.Model: id, "duplicate": id, "movie": falVideoVeo31}
+	upstream := &httpUpstreamRecorder{responses: []*http.Response{falVideoJSON(falSchemaImage), falVideoJSON(falSchemaImage), falVideoJSON(falSchemaImage)}}
 	admin := &AccountTestService{accountRepo: r, httpUpstream: upstream}
-	preview, err := admin.PreviewFalProfile(ctx, r.account, id)
+	gAdmin := &adminServiceImpl{accountRepo: r, accountTestService: admin}
+	listing := &UpstreamModelCatalog{Capabilities: []UpstreamModelCapability{{ID: id, Status: "active", Category: "image-to-image"}}}
+	catalog, err := admin.projectFalCatalog(ctx, listing)
 	require.NoError(t, err)
-	require.Empty(t, r.saved)
+	require.Equal(t, []string{id}, catalog.Models)
+	require.False(t, catalog.Capabilities[0].CanImport)
+	require.False(t, catalog.Capabilities[0].RequiresPrice)
+	require.Empty(t, upstream.requests)
+	require.NoError(t, gAdmin.prepareFalMappings(ctx, r.account))
+	require.NoError(t, gAdmin.prepareFalMappings(ctx, r.account))
+	require.Len(t, upstream.requests, 1)
+	require.Len(t, r.saved, 1)
+	r.account.Credentials["model_mapping"] = map[string]any{req.Model: id}
 	require.Equal(t, "api.fal.ai", upstream.lastReq.URL.Host)
 	require.Equal(t, id, upstream.lastReq.URL.Query().Get("endpoint_id"))
 	require.Equal(t, "openapi-3.0", upstream.lastReq.URL.Query().Get("expand"))
 	require.True(t, HTTPUpstreamRedirectsDisabled(upstream.lastReq.Context()))
 	// H3 measures prompt length in characters, including multibyte input.
-	profiles := falVideoRegistry{id: compileFalProfile(preview.Profile)}
+	profiles := falVideoRegistry{id: compileFalProfile(r.saved[0])}
 	long := VideoTaskRequest{MediaType: "image", Prompt: strings.Repeat("海", 32000), ImageURL: "https://example.com/source.png"}
 	_, _, _, err = prepareFalMedia(id, long, profiles)
 	require.NoError(t, err)
 	long.Prompt += "浪"
 	_, _, _, err = prepareFalMedia(id, long, profiles)
 	require.ErrorIs(t, err, ErrVideoTaskInvalid)
-	require.Error(t, admin.SaveFalProfile(ctx, r.account, id, "old-version", preview.Profile.Options))
-	require.Error(t, admin.SaveFalProfile(ctx, r.account, id, preview.Version, falmodel.Options{MaxPromptChars: 33000}))
-	require.Empty(t, r.saved)
-	require.NoError(t, admin.SaveFalProfile(ctx, r.account, id, preview.Version, falmodel.Options{MaxPromptChars: 100}))
-	require.Len(t, r.saved, 1)
+	_, err = admin.PreviewFalProfile(ctx, r.account, id)
+	require.Error(t, err)
+	require.Error(t, admin.SaveFalProfile(ctx, r.account, id, r.saved[0].Version(), falmodel.Options{MaxPromptChars: 100}))
+	require.Equal(t, 32000, r.saved[0].Options.MaxPromptChars)
 	_, err = admin.PreviewFalProfile(ctx, r.account, falVideoVeo31)
 	require.Error(t, err)
-	catalog, err := admin.projectFalCatalog(ctx, &UpstreamModelCatalog{Capabilities: []UpstreamModelCapability{{ID: id, Status: "active"}}})
+	catalog, err = admin.projectFalCatalog(ctx, listing)
 	require.NoError(t, err)
 	require.Equal(t, []string{id}, catalog.Models)
-	require.Equal(t, "fal_schema", catalog.Capabilities[0].Source)
+	require.Equal(t, "fal_catalog", catalog.Capabilities[0].Source)
 	require.Equal(t, []string{"image.generate"}, catalog.Capabilities[0].Operations)
 	group := req.APIKey.Group
 	group.Platform, group.AllowVideoGeneration, group.AllowImageGeneration = PlatformOpenAI, false, true
@@ -99,14 +109,9 @@ func TestFalSchemaImportToQueuedImageAndRemoval(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, models, local)
 	req.MediaType, req.ImageURL = "image", "https://example.com/frame.png"
-	_, err = s.Submit(ctx, req)
-	require.ErrorIs(t, err, ErrVideoModelPriceMissing)
-	require.Empty(t, billing.reserved)
-	gAdmin := &adminServiceImpl{accountRepo: r}
-	group.VideoModelBillingRules = domain.VideoModelBillingRules{id: {Unit: "second", Rates: map[string]float64{"auto": .1}}}
-	require.Error(t, gAdmin.validateMediaBillingRules(ctx, group.VideoModelBillingRules, nil))
-	group.VideoModelBillingRules[id] = domain.VideoModelBillingRule{Unit: "generation", Rates: map[string]float64{"auto": .1}}
-	require.NoError(t, gAdmin.validateMediaBillingRules(ctx, group.VideoModelBillingRules, nil))
+	group.ImagePrice2K = testPtrFloat64(.1)
+	rules := domain.VideoModelBillingRules{id: {Unit: "generation", Rates: map[string]float64{"auto": .1}}}
+	require.Error(t, gAdmin.validateMediaBillingRules(ctx, rules, nil))
 	group.RequireOAuthOnly = true
 	_, err = s.Submit(ctx, req)
 	require.ErrorIs(t, err, ErrVideoTaskTemporarilyUnavailable)
@@ -132,8 +137,8 @@ func TestFalSchemaImportToQueuedImageAndRemoval(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "images.0", ack.ResultPath)
 	require.Equal(t, .2, ack.QuotedAmountUSD)
-	require.NoError(t, admin.DeleteFalProfile(ctx, r.account, id))
-	group.VideoModelBillingRules = nil
+	delete(r.account.Credentials, "model_mapping")
+	group.ImagePrice2K = nil
 	replay, err := s.Submit(ctx, req)
 	require.NoError(t, err)
 	require.Equal(t, ack.ID, replay.ID)
@@ -148,7 +153,7 @@ func TestFalSchemaImportToQueuedImageAndRemoval(t *testing.T) {
 	require.Equal(t, 1, usage.logs[0].ImageCount)
 	require.Equal(t, "1K", *usage.logs[0].ImageSize)
 	require.Equal(t, "800x600", *usage.logs[0].ImageOutputSize)
-	require.Equal(t, "auto", *usage.logs[0].BillingTier)
+	require.Equal(t, "2K", *usage.logs[0].BillingTier)
 	require.Equal(t, ack.QuotedAmountUSD, usage.logs[0].ActualCost)
 	require.Zero(t, usage.logs[0].VideoCount)
 	require.Equal(t, "image", *usage.logs[0].MediaType)
@@ -200,7 +205,7 @@ func TestFalSchemaVideoOwnershipQuoteAndAudioIsolation(t *testing.T) {
 	require.Error(t, err)
 }
 
-func TestFalSchemaImage01SubjectReferencePricing(t *testing.T) {
+func TestFalSchemaImage01SubjectReference(t *testing.T) {
 	const id = "fal-ai/minimax/image-01/subject-reference"
 	// The public image API uses one URL. Image-01 takes it as a scalar, while
 	// H3 Edit needs an array. Each contract must preserve its own wire shape.
@@ -217,25 +222,15 @@ func TestFalSchemaImage01SubjectReferencePricing(t *testing.T) {
 	}`
 	p, err := falmodel.Infer(id, "image-to-image", json.RawMessage(doc))
 	require.NoError(t, err)
-	require.NoError(t, p.Apply(falmodel.Options{MaxPromptChars: 1500, AspectRatios: []string{"16:9", "1:1"}}))
 	profiles := falVideoRegistry{id: compileFalProfile(p)}
-	rules := domain.VideoModelBillingRules{id: {Unit: "generation", Rates: map[string]float64{"auto": .1}, SpecRates: map[string]float64{"auto-16x9": .15}}}
-	require.NoError(t, validateMediaRates(rules, nil, mediaBillingCatalog(profiles)))
-	group := &Group{VideoModelBillingRules: rules}
-	req := VideoTaskRequest{MediaType: "image", Prompt: "海浪", ImageURL: "https://example.test/ref.png"}
-	profile, input, body, err := prepareFalMedia(id, req, profiles)
+	req := VideoTaskRequest{MediaType: "image", Prompt: "海浪", ImageURL: "https://example.test/ref.png", ImageSize: "1920x1080"}
+	_, _, body, err := prepareFalMedia(id, req, profiles)
 	require.NoError(t, err)
 	require.JSONEq(t, `{"prompt":"海浪","image_url":"https://example.test/ref.png","num_images":1,"aspect_ratio":"16:9"}`, string(body))
-	amount, err := quoteFalVideo(group, profile, input, 2)
+	req.ImageSize = "1080x1920"
+	_, _, _, err = prepareFalMedia(id, req, profiles)
 	require.NoError(t, err)
-	require.Equal(t, .3, amount)
-	req.AspectRatio = "1:1"
-	_, input, _, err = prepareFalMedia(id, req, profiles)
-	require.NoError(t, err)
-	amount, err = quoteFalVideo(group, profile, input, 2)
-	require.NoError(t, err)
-	require.Equal(t, .2, amount)
-	req.AspectRatio = "9:16"
+	req.ImageSize = "1024x1536"
 	_, _, _, err = prepareFalMedia(id, req, profiles)
 	require.ErrorIs(t, err, ErrVideoTaskInvalid)
 }
@@ -243,7 +238,7 @@ func TestFalSchemaImage01SubjectReferencePricing(t *testing.T) {
 func TestFalSchemaUsageLogFitsAfterCapture(t *testing.T) {
 	s, _, billing, usage, _ := falVideoFixture()
 	task := videotask.Task{MediaType: "image", Model: strings.Repeat("海", 101), Endpoint: "owner/" + strings.Repeat("x", 130),
-		Resolution: "landscape_16_9", QuotedAmountUSD: .1}
+		Resolution: "landscape_16_9", QuotedBaseUSD: .1, RateMultiplier: 1, QuotedAmountUSD: .1}
 	require.NoError(t, s.settle(context.Background(), task, true))
 	require.Equal(t, []bool{true}, billing.settled)
 	require.Len(t, usage.logs, 1)
@@ -256,7 +251,15 @@ func TestFalSchemaUsageLogFitsAfterCapture(t *testing.T) {
 	require.Equal(t, ImageSizeSourceDefault, *log.ImageSizeSource)
 	require.Equal(t, task.Resolution, *log.ImageInputSize)
 	require.Nil(t, log.ImageOutputSize)
-	require.Equal(t, task.Resolution, *log.BillingTier)
+	require.Equal(t, ImageBillingSize2K, *log.BillingTier)
+	for resolution, tier := range map[string]string{"auto_4K": ImageBillingSize4K, "0.5k": ImageBillingSize1K} {
+		task.Resolution = resolution
+		log := NewMediaTaskUsageLog(task, "")
+		require.Equal(t, tier, *log.BillingTier)
+		require.Equal(t, tier, *log.ImageSize)
+		require.Equal(t, ImageSizeSourceInput, *log.ImageSizeSource)
+		require.Equal(t, resolution, *log.ImageInputSize)
+	}
 }
 
 func TestFalSchemaVideoEditSourceAndReplay(t *testing.T) {

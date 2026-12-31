@@ -118,12 +118,13 @@ func (r *falProfileTestRepo) DeleteFalProfile(_ context.Context, id string) erro
 
 func TestAccountHandlerFalProfileLifecycle(t *testing.T) {
 	const base = "/api/v1/admin/accounts/44/models/"
-	const endpoint = "fal-ai/minimax/image-01"
+	const endpoint = "owner/movie"
 	const path = "fal-profile?endpoint_id=" + endpoint
-	const page = `{"models":[{"endpoint_id":"fal-ai/minimax/image-01","metadata":{"category":"text-to-image","status":"active"},"openapi":{
+	const page = `{"models":[{"endpoint_id":"fal-ai/minimax/image-01","metadata":{"category":"text-to-image","status":"active"}},
+	{"endpoint_id":"owner/movie","metadata":{"category":"text-to-video","status":"active"},"openapi":{
 		"paths":{
 			"/owner/app":{"post":{"requestBody":{"content":{"application/json":{"schema":{"properties":{"prompt":{"type":"string","maxLength":1500},"aspect_ratio":{"type":"string","enum":["1:1","16:9"]}}}}}}}},
-			"/owner/app/requests/{request_id}":{"get":{"responses":{"200":{"content":{"application/json":{"schema":{"properties":{"images":{"type":"array","items":{"properties":{"url":{"type":"string"}}}}}}}}}}}}
+			"/owner/app/requests/{request_id}":{"get":{"responses":{"200":{"content":{"application/json":{"schema":{"properties":{"videos":{"type":"array","items":{"properties":{"url":{"type":"string"}}}}}}}}}}}}
 		}
 	}}]}`
 	svc := &availableModelsAdminService{stubAdminService: newStubAdminService(), account: service.Account{ID: 44, Platform: service.PlatformFal, Type: service.AccountTypeAPIKey, Credentials: map[string]any{"api_key": "test-secret"}}}
@@ -141,7 +142,11 @@ func TestAccountHandlerFalProfileLifecycle(t *testing.T) {
 		require.NotContains(t, w.Body.String(), "test-secret")
 		return w.Body.String()
 	}
-	require.Contains(t, call("POST", "sync-upstream", "", 200), `"can_import":true`)
+	// Only the video needs an import. The image stays selectable throughout.
+	initial := call("POST", "sync-upstream", "", 200)
+	require.Contains(t, initial, `"models":["fal-ai/minimax/image-01"]`)
+	require.Equal(t, 1, strings.Count(initial, `"can_import":true`))
+	require.NotContains(t, initial, `"requires_price":true`)
 	var preview struct {
 		Data service.FalProfilePreview `json:"data"`
 	}
@@ -152,12 +157,12 @@ func TestAccountHandlerFalProfileLifecycle(t *testing.T) {
 	call("PUT", path, `{"version":"stale","options":{"max_prompt_chars":1000,"aspect_ratios":["16:9"]}}`, 400)
 	call("PUT", path, `{"version":"`+preview.Data.Version+`","options":{"max_prompt_chars":1000,"aspect_ratios":["16:9"]}}`, 200)
 	require.Contains(t, call("GET", path, "", 200), `"saved":{"aspect_ratios":["16:9"],"max_prompt_chars":1000}`)
-	require.Contains(t, call("GET", "catalog", "", 200), `"models":["`+endpoint+`"]`)
+	require.Contains(t, call("GET", "catalog", "", 200), `"models":["fal-ai/minimax/image-01","`+endpoint+`"]`)
 	require.NotContains(t, svc.account.Credentials, "model_mapping")
 	call("DELETE", "fal-profile?endpoint_id=fal-ai/veo3.1", "", 400)
 	call("DELETE", path, "", 200)
 	require.Empty(t, repo.profiles)
-	require.Contains(t, call("GET", "catalog", "", 200), `"models":[]`)
+	require.Contains(t, call("GET", "catalog", "", 200), `"models":["fal-ai/minimax/image-01"]`)
 }
 
 func (r *modelCatalogAccountRepo) SaveAccountModelCatalogSnapshot(_ context.Context, _ *service.Account, _ string, startedAt time.Time, catalog *service.UpstreamModelCatalog) error {

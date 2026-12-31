@@ -226,6 +226,9 @@ func (s *FalVideoService) Submit(ctx context.Context, req VideoTaskRequest) (vid
 		UserID: req.UserID, APIKeyID: req.APIKeyID, GroupID: req.GroupID, AccountID: account.ID,
 		Duration: input.Duration, QuotedAmountUSD: plan.amount, IdempotencyKey: req.IdempotencyKey, Fingerprint: fingerprint,
 		ProfileVersion: profile.Version, ResultPath: strings.Join(profile.ResultPath, "."), MediaType: req.output(), InboundEndpoint: req.InboundEndpoint}
+	if req.output() == "image" {
+		task.QuotedBaseUSD, task.RateMultiplier = plan.baseCost, multiplier
+	}
 	task, created, err := s.store.Create(ctx, task)
 	if err != nil {
 		return empty, ErrVideoTaskTemporarilyUnavailable
@@ -291,14 +294,24 @@ func (s *FalVideoService) Submit(ctx context.Context, req VideoTaskRequest) (vid
 // A selected account, wire payload, and quote are one decision. Repricing after
 // account selection could reserve an amount for a different upstream contract.
 type falVideoSubmission struct {
-	account *Account
-	profile falVideoProfile
-	input   falvideo.Input
-	payload json.RawMessage
-	amount  float64
+	account  *Account
+	profile  falVideoProfile
+	input    falvideo.Input
+	payload  json.RawMessage
+	amount   float64
+	baseCost float64
 }
 
 func (s *FalVideoService) selectAccount(ctx context.Context, req VideoTaskRequest, model string, multiplier float64) (falVideoSubmission, func(), error) {
+	// Apply the same channel restrictions as the other Images providers. For
+	// upstream-based restrictions the exact target depends on the account.
+	checkUpstream := false
+	if req.output() == "image" && s.gateway != nil {
+		if s.gateway.checkChannelPricingRestriction(ctx, &req.GroupID, req.Model) {
+			return falVideoSubmission{}, nil, ErrVideoTaskNotFound
+		}
+		checkUpstream = s.gateway.needsUpstreamChannelRestrictionCheck(ctx, &req.GroupID)
+	}
 	accounts, err := s.accounts.ListSchedulableByGroupIDAndPlatform(ctx, req.GroupID, PlatformFal)
 	if err == nil {
 		// Apply the same privacy and OAuth restrictions as model discovery.
@@ -316,6 +329,9 @@ func (s *FalVideoService) selectAccount(ctx context.Context, req VideoTaskReques
 		account := &accounts[i]
 		upstream, ok := falAccountModel(account, model, req.output())
 		if !ok || !account.IsSchedulable() {
+			continue
+		}
+		if checkUpstream && s.gateway.channelService.IsModelRestricted(ctx, req.GroupID, upstream) {
 			continue
 		}
 		// Resolve the request and price from the same configured endpoint.
@@ -336,13 +352,23 @@ func (s *FalVideoService) selectAccount(ctx context.Context, req VideoTaskReques
 			}
 			release = slot.ReleaseFunc
 		}
-		// Quote only the selected account's contract: missing pricing must not reroute.
-		amount, err := quoteFalVideo(req.APIKey.Group, profile, input, multiplier)
+		// Only the selected account may be quoted. Images use the public model
+		// and group price tiers, independently of video and audio rate cards.
+		plan := falVideoSubmission{account: account, profile: profile, input: input, payload: payload}
+		if req.output() == "image" {
+			var cost *CostBreakdown
+			plan.input.Resolution, cost, err = s.quoteImage(ctx, req, profile, input, multiplier)
+			if err == nil {
+				plan.amount, plan.baseCost = cost.ActualCost, cost.TotalCost
+			}
+		} else {
+			plan.amount, err = quoteFalVideo(req.APIKey.Group, profile, input, multiplier)
+		}
 		if err != nil {
 			release()
 			return falVideoSubmission{}, nil, err
 		}
-		return falVideoSubmission{account: account, profile: profile, input: input, payload: payload, amount: amount}, release, nil
+		return plan, release, nil
 	}
 	if invalid != nil && !compatible {
 		return falVideoSubmission{}, nil, invalid

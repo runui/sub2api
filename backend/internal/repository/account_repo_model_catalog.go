@@ -46,7 +46,8 @@ func (r *accountRepository) SaveFalProfile(ctx context.Context, p falmodel.Profi
 }
 
 func (r *accountRepository) DeleteFalProfile(ctx context.Context, endpoint string) error {
-	_, err := clientFromContext(ctx, r.client).ExecContext(ctx, `DELETE FROM fal_model_profiles WHERE endpoint = $1`, endpoint)
+	// The manual profile editor cannot evict an image contract used by accounts.
+	_, err := clientFromContext(ctx, r.client).ExecContext(ctx, `DELETE FROM fal_model_profiles WHERE endpoint = $1 AND profile->>'output' <> 'image'`, endpoint)
 	return err
 }
 

@@ -14,8 +14,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Wei-Shaw/sub2api/internal/domain"
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/falmodel"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/falvideo"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
@@ -105,14 +106,16 @@ func TestFalImagesResolutionAndAspect(t *testing.T) {
 		"prompt":{"type":"string","minLength":3},"image_urls":{"type":"array","items":{"type":"string"}},
 		"resolution":{"type":"string","enum":["0.5K","1K","2K"],"default":"1K"},
 		"aspect_ratio":{"anyOf":[{"type":"string","enum":["1:1","16:9","auto"]},{"type":"null"}],"default":"auto"},
-		"image_size":{"type":"string","enum":["landscape"]},"limit_generations":{"type":"boolean"},
+		"image_size":{"anyOf":[{"type":"string","enum":["landscape"]},
+			{"type":"object","properties":{"width":{"type":"integer"},"height":{"type":"integer"}}}],
+			"x-fal":{"min_area":1048576,"max_area":2097152}},"limit_generations":{"type":"boolean"},
 		"output_format":{"type":"string","enum":["png","jpeg"]},"num_images":{"type":"integer"}
 	}}}}}}},
 	"/app/requests/{request_id}":{"get":{"responses":{"200":{"content":{"application/json":{"schema":{"properties":{"images":{"type":"array","items":{"properties":{"url":{"type":"string"}}}}}}}}}}}}
 	}}`
 	p, err := falmodel.Infer("owner/app/edit", "image-to-image", json.RawMessage(doc))
 	require.NoError(t, err)
-	require.Empty(t, p.Options.ImageSizes)
+	require.NotNil(t, p.ImageSize)
 	reg := falVideoRegistry{p.Endpoint: compileFalProfile(p)}
 	req := VideoTaskRequest{MediaType: "image", Prompt: "cat", OutputFormat: "png"}
 	_, _, _, err = prepareFalMedia(p.Endpoint, req, reg)
@@ -125,7 +128,17 @@ func TestFalImagesResolutionAndAspect(t *testing.T) {
 		require.Equal(t, strings.ToLower(tc.tier), input.Resolution)
 		require.JSONEq(t, `{"prompt":"cat","image_urls":["https://example.org/source"],"limit_generations":true,"num_images":1,"output_format":"png","resolution":"`+tc.tier+`","aspect_ratio":"`+tc.ratio+`"}`, string(body))
 	}
-	for _, size := range []string{"landscape", "1024x333", "4096x4096", "unknown"} {
+	// Exact pixels may be supported even when there is no matching resolution
+	// or aspect ratio. Do not leak either default into the override request.
+	for size, wire := range map[string]string{"landscape": `"landscape"`, "1536x1024": `{"width":1536,"height":1024}`} {
+		req.ImageSize = size
+		_, input, body, err := prepareFalMedia(p.Endpoint, req, reg)
+		require.NoError(t, err)
+		require.Empty(t, input.Resolution)
+		require.Empty(t, input.AspectRatio)
+		require.JSONEq(t, `{"prompt":"cat","image_urls":["https://example.org/source"],"limit_generations":true,"num_images":1,"output_format":"png","image_size":`+wire+`}`, string(body))
+	}
+	for _, size := range []string{"1024x333", "4096x4096", "unknown"} {
 		req.ImageSize = size
 		_, _, _, err := prepareFalMedia(p.Endpoint, req, reg)
 		require.ErrorIs(t, err, ErrVideoTaskInvalid)
@@ -133,32 +146,38 @@ func TestFalImagesResolutionAndAspect(t *testing.T) {
 	req.ImageSize, req.OutputFormat = "auto", "svg"
 	_, _, _, err = prepareFalMedia(p.Endpoint, req, reg)
 	require.ErrorIs(t, err, ErrVideoTaskInvalid)
+	for _, field := range []string{"resolution", "aspect_ratio"} {
+		required := strings.Replace(doc, `"required":["prompt"]`, `"required":["prompt","`+field+`"]`, 1)
+		profile, err := falmodel.Infer(p.Endpoint, "image-to-image", json.RawMessage(required))
+		require.NoError(t, err)
+		require.Nil(t, profile.ImageSize, "an override would omit the required %s", field)
+	}
 }
 
 func TestFalImagesPinnedDefaultAndOptionalSource(t *testing.T) {
 	p := falmodel.Profile{Endpoint: "owner/art", Output: "image", ImageField: "image_url", ImageOptional: true,
 		OutputFormats: []string{"PNG"}, Fixed: map[string]any{"image_size": map[string]any{"width": float64(2048), "height": float64(2048)}},
-		LiteralSizes: []string{"1024x1024"}, Options: falmodel.Options{ImageSizes: []string{"auto_1.5K", "1024x1024"}}}
-	for _, sizes := range [][]string{p.Options.ImageSizes, nil} {
-		p.Options.ImageSizes = sizes
+		ImageSize: &falmodel.ImageSize{Presets: []string{"auto_1.5K", "1024x1024"}}}
+	for _, sizes := range []*falmodel.ImageSize{p.ImageSize, nil} {
+		p.ImageSize = sizes
 		profiles := falVideoRegistry{p.Endpoint: compileFalProfile(p)}
 		req := VideoTaskRequest{MediaType: "image", Prompt: "sky", OutputFormat: "png", ImageSize: "auto"}
 		_, input, body, err := prepareFalMedia(p.Endpoint, req, profiles)
 		require.NoError(t, err)
 		require.Empty(t, input.Resolution)
 		require.JSONEq(t, `{"prompt":"sky","output_format":"PNG","image_size":{"width":2048,"height":2048}}`, string(body))
-		// Explicit sizes need their own enabled tier, even when equal to the default.
+		// A fixed default does not imply that this model accepts pixel objects.
 		req.ImageSize = "2048x2048"
 		_, _, _, err = prepareFalMedia(p.Endpoint, req, profiles)
 		require.ErrorIs(t, err, ErrVideoTaskInvalid)
 		req.ImageURL, req.ImageSize = "https://example.org/input", "auto_1.5k"
 		_, input, body, err = prepareFalMedia(p.Endpoint, req, profiles)
-		if len(sizes) == 0 {
+		if sizes == nil {
 			require.ErrorIs(t, err, ErrVideoTaskInvalid)
 			continue
 		}
 		require.NoError(t, err)
-		require.Equal(t, "auto_1.5k", input.Resolution)
+		require.Empty(t, input.Resolution)
 		require.JSONEq(t, `{"prompt":"sky","image_url":"https://example.org/input","output_format":"PNG","image_size":"auto_1.5K"}`, string(body))
 		req.ImageSize = "1024x1024"
 		_, _, body, err = prepareFalMedia(p.Endpoint, req, profiles)
@@ -167,27 +186,117 @@ func TestFalImagesPinnedDefaultAndOptionalSource(t *testing.T) {
 	}
 }
 
+func falTestImageGateway() *GatewayService {
+	b := NewBillingService(&config.Config{}, nil)
+	return &GatewayService{billingService: b, resolver: NewModelPricingResolver(nil, b)}
+}
+
+func TestFalImagePublicModelPricing(t *testing.T) {
+	s, _, _, _, req := falVideoFixture()
+	s.gateway = falTestImageGateway()
+	req.Model, req.RoutingModel = "artist", "internal"
+	group := req.APIKey.Group
+	group.ImagePrice1K, group.ImagePrice2K, group.ImagePrice4K, group.ImagePrice8K = testPtrFloat64(.1), testPtrFloat64(.2), testPtrFloat64(.4), testPtrFloat64(.8)
+	profile := falVideoProfile{Output: "image", Endpoint: "owner/art", FixedFields: map[string]any{"image_size": "auto_4K"}}
+	quote := func(size string, want float64) {
+		t.Helper()
+		req.ImageSize = size
+		_, cost, err := s.quoteImage(context.Background(), req, profile, falvideo.Input{}, 2)
+		require.NoError(t, err)
+		require.InDelta(t, want, cost.ActualCost, 1e-8)
+	}
+	quote("0.5k", .2)
+	quote("auto_1.5k", .4)
+	quote("auto", .8)
+	quote("8192x4320", 1.6)
+	group.ImagePrice1K = nil
+	quote("1024x1024", defaultImageGenerationPrice*2)
+	group.ModelPricing = []ChannelModelPricing{{Models: []string{req.Model}, BillingMode: BillingModeImage, PerRequestPrice: testPtrFloat64(.11),
+		Intervals: []PricingInterval{{TierLabel: "2K", PerRequestPrice: testPtrFloat64(.33)}}}}
+	quote("1536x1024", .66)
+	group.ModelPricing[0].Intervals[0].PerRequestPrice = testPtrFloat64(0)
+	quote("1536x1024", 0)
+	quote("4k", .22)
+	group.ModelPricing[0].BillingMode = BillingModePerRequest
+	quote("4k", .22)
+	group.ModelPricing[0].PerRequestPrice = nil
+	quote("4k", .8)
+	group.ModelPricing = nil
+	group.ImagePrice2K = testPtrFloat64(0)
+	quote("1536x1024", 0)
+}
+
+func TestFalImagesChannelPricingAndRestrictions(t *testing.T) {
+	ctx := WithResolvedTargetPlatform(context.Background(), PlatformFal)
+	s, store, billing, _, req := falVideoFixture()
+	p := falmodel.Profile{Endpoint: "owner/art", Output: "image", ResultPath: "images.0"}
+	repo := &falSchemaRepo{falVideoTestAccounts: s.accounts.(falVideoTestAccounts), saved: []falmodel.Profile{p}}
+	s.accounts = repo
+	req.Model, req.RoutingModel, req.MediaType = "artist", "internal", "image"
+	repo.account.Credentials["model_mapping"] = map[string]any{req.RoutingModel: p.Endpoint}
+	group := req.APIKey.Group
+	group.Platform, group.AllowImageGeneration = PlatformComposite, true
+	s.gateway = falTestImageGateway()
+	channels := &ChannelService{}
+	s.gateway.channelService = channels
+	s.gateway.resolver = NewModelPricingResolver(channels, s.gateway.billingService)
+	channel := Channel{ID: 1, Status: StatusActive, GroupIDs: []int64{group.ID}, RestrictModels: true, BillingModelSource: BillingModelSourceRequested}
+	setPrice := func(model string, mode BillingMode) {
+		channel.ModelPricing = []ChannelModelPricing{{Platform: PlatformOpenAI, Models: []string{model}, BillingMode: mode, PerRequestPrice: testPtrFloat64(.21)}}
+		channels.cache.Store(populateChannelCache([]Channel{channel}, map[int64]string{group.ID: group.Platform}))
+	}
+	setPrice(req.RoutingModel, BillingModeImage)
+	_, err := s.Submit(ctx, req)
+	require.ErrorIs(t, err, ErrVideoTaskNotFound)
+	channel.BillingModelSource = BillingModelSourceUpstream
+	setPrice(req.Model, BillingModeImage)
+	_, err = s.Submit(ctx, req)
+	require.ErrorIs(t, err, ErrVideoTaskTemporarilyUnavailable)
+	require.Empty(t, billing.reserved)
+	require.Empty(t, store.task.ID)
+	channel.BillingModelSource = BillingModelSourceRequested
+	quote := func(mode BillingMode, want float64) {
+		t.Helper()
+		setPrice(req.Model, mode)
+		plan, release, err := s.selectAccount(ctx, req, req.RoutingModel, 2)
+		require.NoError(t, err)
+		release()
+		require.InDelta(t, want, plan.baseCost, 1e-8)
+		require.InDelta(t, want*2, plan.amount, 1e-8)
+	}
+	quote(BillingModeImage, .21)
+	quote(BillingModePerRequest, .21)
+	group.ModelPricing = []ChannelModelPricing{{Models: []string{req.Model}, BillingMode: BillingModeToken, InputPrice: testPtrFloat64(.01)}}
+	quote(BillingModeImage, .21)
+	group.ModelPricing = nil
+	// No size selector means the shared 2K fallback, including its size factor.
+	quote(BillingModeToken, s.gateway.billingService.getDefaultImagePrice(req.Model, ImageBillingSize2K))
+	group.Platform = PlatformOpenAI
+	quote(BillingModeImage, .21)
+	group.ImagePrice2K = testPtrFloat64(.11)
+	quote(BillingModeImage, .11)
+}
+
 func TestFalImagesSubmissionAndBilling(t *testing.T) {
 	for _, success := range []bool{true, false} {
 		ctx := context.Background()
 		s, store, billing, usage, owner := falVideoFixture()
-		p := falmodel.Profile{Endpoint: "owner/art", Output: "image", ResultPath: "images.0", Fixed: map[string]any{"image_size": "auto_2K"},
-			Options: falmodel.Options{ImageSizes: []string{"auto_1.5K", "1536x1024"}}}
+		s.gateway = falTestImageGateway()
+		p := falmodel.Profile{Endpoint: "owner/art", Output: "image", ResultPath: "images.0"}
+		require.NoError(t, json.Unmarshal([]byte(`{"image_size":{"pixels":[{}]}}`), &p))
 		repo := &falSchemaRepo{falVideoTestAccounts: s.accounts.(falVideoTestAccounts), saved: []falmodel.Profile{p}}
 		s.accounts = repo
 		repo.account.Credentials["model_mapping"] = map[string]any{"alias": p.Endpoint}
 		group := owner.APIKey.Group
 		group.AllowImageGeneration, group.AllowVideoGeneration = true, false
-		rates := map[string]float64{"auto": .1}
-		group.VideoModelBillingRules = domain.VideoModelBillingRules{p.Endpoint: {Unit: "generation", Rates: rates}}
+		group.ImagePrice2K = testPtrFloat64(.125)
+		group.ImageRateIndependent, group.ImageRateMultiplier = !success, 3
+		s.gateway.userGroupRateRepo = &userGroupRateResolverRepoStub{rate: testPtrFloat64(2)}
 		req, _, err := ParseFalImagesRequest(falImagesContext("/v1/images/generations", "application/json"), []byte(`{"model":"alias","prompt":"draw a dog","size":"1536x1024"}`))
 		require.NoError(t, err)
 		var linked []string
 		req.OnTaskRecorded = func(id string) error { linked = append(linked, id); return nil }
 		req.UserID, req.APIKeyID, req.GroupID, req.APIKey, req.IdempotencyKey = owner.UserID, owner.APIKeyID, owner.GroupID, owner.APIKey, owner.IdempotencyKey
-		_, err = s.Submit(ctx, req)
-		require.ErrorIs(t, err, ErrVideoModelPriceMissing)
-		rates[req.ImageSize] = .25
 		denied := errors.New("moderation denied")
 		req.BeforeSubmit = func(id int64) error { require.Equal(t, repo.account.ID, id); return denied }
 		_, err = s.Submit(ctx, req)
@@ -219,9 +328,14 @@ func TestFalImagesSubmissionAndBilling(t *testing.T) {
 		}}
 		task, err := s.Submit(ctx, req)
 		require.NoError(t, err)
-		require.Equal(t, .25, task.QuotedAmountUSD)
+		wantMultiplier := 2.0
+		if group.ImageRateIndependent {
+			wantMultiplier = 3
+		}
+		require.Equal(t, wantMultiplier, task.RateMultiplier)
+		require.Equal(t, .125*wantMultiplier, task.QuotedAmountUSD)
 		require.Equal(t, req.ImageSize, task.Resolution)
-		delete(rates, req.ImageSize)
+		group.ImagePrice2K, group.ImageRateIndependent, group.ImageRateMultiplier = nil, true, 4
 		_, err = s.Submit(ctx, req)
 		require.NoError(t, err)
 		req.ImageSize = "auto"
@@ -237,7 +351,9 @@ func TestFalImagesSubmissionAndBilling(t *testing.T) {
 			require.Equal(t, "succeeded", store.task.State)
 			require.Len(t, usage.logs, 1)
 			require.Equal(t, "/v1/images/generations", *usage.logs[0].InboundEndpoint)
-			require.Equal(t, "1536x1024", *usage.logs[0].BillingTier)
+			require.Equal(t, "2K", *usage.logs[0].BillingTier)
+			require.Equal(t, .125, usage.logs[0].TotalCost)
+			require.Equal(t, 2., usage.logs[0].RateMultiplier)
 			require.Equal(t, .25, usage.logs[0].ActualCost)
 		} else {
 			require.Equal(t, "failed", store.task.State)
@@ -255,7 +371,7 @@ func TestFalImagesLinkFailureBeforeReservation(t *testing.T) {
 	repo.account.Credentials["model_mapping"] = map[string]any{req.Model: p.Endpoint}
 	req.MediaType, req.InboundEndpoint = "image", "/v1/images/generations/async"
 	req.APIKey.Group.AllowImageGeneration = true
-	req.APIKey.Group.VideoModelBillingRules = domain.VideoModelBillingRules{p.Endpoint: {Unit: "generation", Rates: map[string]float64{"auto": .25}}}
+	s.gateway = falTestImageGateway()
 	req.OnTaskRecorded = func(string) error { return ErrImageTaskUnavailable }
 	_, err := s.Submit(ctx, req)
 	require.ErrorIs(t, err, ErrVideoTaskTemporarilyUnavailable)

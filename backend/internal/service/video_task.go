@@ -243,13 +243,15 @@ func NewMediaTaskUsageLog(t videotask.Task, upstreamID string) *UsageLog {
 		if t.Width > 0 && t.Height > 0 {
 			dimensions = []string{fmt.Sprintf("%dx%d", t.Width, t.Height)}
 		}
-		size := ResolveImageBillingSize(t.Resolution, dimensions)
-		log.ImageCount, log.ImageOutputCost = 1, cost
+		inputSize := falImageBillingSize(t.Resolution)
+		size := ResolveImageBillingSize(inputSize, dimensions)
+		log.TotalCost, log.RateMultiplier = t.QuotedBaseUSD, t.RateMultiplier
+		log.ImageCount, log.ImageOutputCost = 1, log.TotalCost
 		log.ImageSize, log.ImageSizeSource = &size.BillingSize, &size.Source
-		log.ImageInputSize = optionalTrimmedStringPtr(size.InputSize)
+		log.ImageInputSize = optionalTrimmedStringPtr(t.Resolution)
 		log.ImageOutputSize = optionalTrimmedStringPtr(size.OutputSize)
 		log.ImageSizeBreakdown = size.Breakdown
-		log.BillingTier = optionalTrimmedStringPtr(falVideoResolutionPriceKey(t.Resolution))
+		log.BillingTier = optionalTrimmedStringPtr(NormalizeImageBillingTierOrDefault(inputSize))
 	case "audio":
 		mode, path = string(BillingModePerRequest), videotask.AudioGenerationPath
 	default:

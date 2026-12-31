@@ -15,12 +15,10 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/falvideo"
 )
 
-// The first option is the default except for ImageSizes, which contains
-// explicit alternatives to the endpoint's pinned default.
+// The first option is the default.
 type Options struct {
 	Durations      []int    `json:"durations,omitempty"`
 	Resolutions    []string `json:"resolutions,omitempty"`
-	ImageSizes     []string `json:"image_sizes,omitempty"`
 	AspectRatios   []string `json:"aspect_ratios,omitempty"`
 	MaxPromptChars int      `json:"max_prompt_chars,omitempty"`
 }
@@ -34,7 +32,7 @@ type Profile struct {
 	ImageField       string         `json:"image_field,omitempty"`
 	ImageArray       bool           `json:"image_array,omitempty"`
 	ImageOptional    bool           `json:"image_optional,omitempty"`
-	LiteralSizes     []string       `json:"literal_sizes,omitempty"`
+	ImageSize        *ImageSize     `json:"image_size,omitempty"`
 	OutputFormats    []string       `json:"output_formats,omitempty"`
 	VideoField       string         `json:"video_field,omitempty"`
 	DurationEncoding string         `json:"duration_encoding,omitempty"`
@@ -64,7 +62,6 @@ func subset[T comparable](selection, allowed []T) bool {
 // replace wire fields, output paths or pinned values on a newer schema.
 func (p *Profile) Apply(o Options) error {
 	if !subset(o.Durations, p.Options.Durations) || !subset(o.Resolutions, p.Options.Resolutions) || !subset(o.AspectRatios, p.Options.AspectRatios) ||
-		len(o.ImageSizes) > 0 && !subset(o.ImageSizes, p.Options.ImageSizes) ||
 		o.MaxPromptChars < max(1, p.MinPromptChars) || o.MaxPromptChars > p.Options.MaxPromptChars {
 		return fmt.Errorf("options must stay within the current fal schema")
 	}
@@ -372,11 +369,14 @@ func Infer(id, category string, raw json.RawMessage) (Profile, error) {
 		if size != nil {
 			p.Fixed["image_size"] = size
 		}
-		// Some endpoints let image_size override resolution. Never price one
-		// selector while sending the other one to the provider.
-		if len(p.Options.Resolutions) == 0 && len(p.Options.AspectRatios) == 0 {
-			p.Options.ImageSizes, p.LiteralSizes = doc.imageSizes(sizeField)
-		} else if size != nil && len(p.Options.Resolutions) > 0 {
+		// A model may accept an optional exact size instead of resolution and
+		// aspect_ratio. Only allow switching selectors when neither is required
+		// and no pinned image_size would override a requested resolution.
+		hasSpec := len(p.Options.Resolutions) > 0 || len(p.Options.AspectRatios) > 0
+		requiresSpec := slices.Contains(in.Required, "resolution") || slices.Contains(in.Required, "aspect_ratio")
+		if !hasSpec || size == nil && !requiresSpec {
+			p.ImageSize = doc.imageSize(sizeField)
+		} else if size != nil {
 			if slices.Contains(in.Required, "image_size") {
 				return p, fmt.Errorf("conflicting image size selectors")
 			}

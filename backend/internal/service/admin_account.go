@@ -645,6 +645,9 @@ func (s *adminServiceImpl) CreateAccount(ctx context.Context, input *CreateAccou
 	if err := s.ValidateAccountGroupBindings(ctx, groupIDs); err != nil {
 		return nil, err
 	}
+	if err := s.prepareFalMappings(ctx, account); err != nil {
+		return nil, err
+	}
 	if err := s.accountRepo.Create(ctx, account); err != nil {
 		return nil, err
 	}
@@ -1042,6 +1045,11 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 		}
 	}
 
+	if _, mapped := input.Credentials["model_mapping"]; mapped {
+		if err := s.prepareFalMappings(ctx, account); err != nil {
+			return nil, err
+		}
+	}
 	billingSettingsAppliedAtomically := false
 	updater := s.accountBillingRepo
 	if updater == nil {
@@ -1426,6 +1434,25 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 	// 操作定位。
 	if err := s.validateOllamaCloudPricingGateForBulkUpdate(input.AccountIDs, targetsByID, repoUpdates); err != nil {
 		return nil, err
+	}
+
+	// All targets receive the same mapping. Resolve its shared schema once,
+	// using the effective credentials and proxy of a fal target.
+	if _, mapped := repoUpdates.Credentials["model_mapping"]; mapped {
+		for _, a := range cachedTargets {
+			if a == nil || a.Platform != PlatformFal {
+				continue
+			}
+			target := *a
+			target.Credentials = mergeMap(a.Credentials, repoUpdates.Credentials)
+			if repoUpdates.ProxyID != nil {
+				target.ProxyID, target.Proxy = repoUpdates.ProxyID, nil
+			}
+			if err := s.prepareFalMappings(ctx, &target); err != nil {
+				return nil, err
+			}
+			break
+		}
 	}
 
 	// Run bulk update for column/jsonb fields first.

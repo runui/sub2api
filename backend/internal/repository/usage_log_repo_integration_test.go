@@ -525,7 +525,7 @@ func (s *UsageLogRepoSuite) TestGetByID_TaskMediaType() {
 		// including an image response with no dimensions and a long model alias.
 		log := service.NewMediaTaskUsageLog(videotask.Task{ID: videotask.NewID(), UserID: user.ID, APIKeyID: key.ID, AccountID: account.ID,
 			GroupID: group.ID, Model: strings.Repeat("海", 101), Endpoint: "owner/" + strings.Repeat("x", 150),
-			MediaType: tc.output, Resolution: tc.resolution, Width: tc.width, Height: tc.height, QuotedAmountUSD: .25}, strings.Repeat("a", 135))
+			MediaType: tc.output, Resolution: tc.resolution, Width: tc.width, Height: tc.height, QuotedAmountUSD: .25, QuotedBaseUSD: .125, RateMultiplier: 2}, strings.Repeat("a", 135))
 		_, err := s.repo.Create(s.ctx, log)
 		s.Require().NoError(err)
 		got, err := s.repo.GetByID(s.ctx, log.ID)
@@ -538,7 +538,11 @@ func (s *UsageLogRepoSuite) TestGetByID_TaskMediaType() {
 		if tc.size != "" {
 			s.Require().Equal(&tc.size, got.ImageSize)
 		}
-		if tc.resolution != "" {
+		if tc.output == "image" {
+			s.Require().Equal("2K", *got.BillingTier)
+			s.Require().Equal(.125, got.TotalCost)
+			s.Require().Equal(2., got.RateMultiplier)
+		} else if tc.resolution != "" {
 			s.Require().Equal(&tc.resolution, got.BillingTier)
 		}
 	}

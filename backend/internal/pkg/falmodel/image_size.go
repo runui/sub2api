@@ -46,29 +46,35 @@ func (l imageLimits) allows(w, h int) bool {
 		ratio >= l.MinAspect && (l.MaxAspect == 0 || ratio <= l.MaxAspect)
 }
 
-// A price must exist before a client can select a non-default size. Enumerate
-// a finite set for object schemas so the existing group editor can price it.
-func (d document) imageSizes(field schema) (sizes, literals []string) {
-	add := func(key string) {
-		// auto always denotes the original, pinned default in existing rules.
-		if !strings.EqualFold(key, "auto") && !slices.ContainsFunc(sizes, func(v string) bool { return strings.EqualFold(v, key) }) {
-			sizes = append(sizes, key)
-		}
-	}
+// ImageSize caches the wire format and bounds of image_size. Validate pixel
+// pairs at request time so every legal dimension uses the same Images API.
+type ImageSize struct {
+	Presets []string      `json:"presets,omitempty"`
+	Pixels  []pixelBounds `json:"pixels,omitempty"`
+}
+
+type pixelBounds struct {
+	Limits        imageLimits `json:"limits"`
+	Width, Height dimension
+}
+
+type dimension struct {
+	Minimum, Maximum *float64
+	MultipleOf       float64
+	Enum             []any
+}
+
+func (d document) imageSize(field schema) *ImageSize {
+	var size ImageSize
 	for _, variant := range append([]schema{field}, field.AnyOf...) {
 		s := d.resolve(variant)
 		limits := field.ImageLimits.intersect(s.ImageLimits)
 		if s.Type == "string" {
 			for _, preset := range choices(s) {
-				// A literal enum like "1024x1024" must remain a string even
-				// though it shares a price key with the object representation.
-				if w, h, ok := PixelSize(strings.ToLower(preset)); ok {
-					if !limits.allows(w, h) {
-						continue
-					}
-					literals = append(literals, preset)
+				if w, h, ok := PixelSize(strings.ToLower(preset)); ok && !limits.allows(w, h) {
+					continue
 				}
-				add(preset)
+				size.Presets = append(size.Presets, preset)
 			}
 			continue
 		}
@@ -76,23 +82,38 @@ func (d document) imageSizes(field schema) (sizes, literals []string) {
 		if width.Type != "integer" || height.Type != "integer" || slices.ContainsFunc(s.Required, func(k string) bool { return k != "width" && k != "height" }) {
 			continue
 		}
-		for _, size := range []string{"512x512", "1024x1024", "1024x1536", "1536x1024", "1024x1792", "1792x1024", "1280x720", "720x1280", "1920x1080", "1080x1920", "2048x2048", "4096x4096"} {
-			w, h, _ := PixelSize(size)
-			// Some legacy schemas only document tighter constraints in prose.
-			// Offer extreme sizes only when machine-readable bounds cover them.
-			if w*h < 921600 && limits.MinArea == 0 || w*h > 2048*2048 && limits.MaxArea == 0 {
-				continue
-			}
-			if limits.allows(w, h) && width.acceptsDimension(w) && height.acceptsDimension(h) {
-				add(size)
+		size.Pixels = append(size.Pixels, pixelBounds{Limits: limits,
+			Width:  dimension{width.Minimum, width.Maximum, width.MultipleOf, width.Enum},
+			Height: dimension{height.Minimum, height.Maximum, height.MultipleOf, height.Enum}})
+	}
+	if len(size.Presets)+len(size.Pixels) == 0 {
+		return nil
+	}
+	return &size
+}
+
+func (s *ImageSize) Encode(size string) (any, bool) {
+	// A literal enum like "1024x1024" must remain a string even when an
+	// object with the same dimensions is also valid.
+	for _, preset := range s.Presets {
+		if strings.EqualFold(size, preset) {
+			return preset, true
+		}
+	}
+	w, h, ok := PixelSize(size)
+	if ok {
+		for _, b := range s.Pixels {
+			if b.Limits.allows(w, h) && b.Width.accepts(w) && b.Height.accepts(h) {
+				return map[string]int{"width": w, "height": h}, true
 			}
 		}
 	}
-	return sizes, literals
+	return nil, false
 }
 
-func (s schema) acceptsDimension(v int) bool {
-	return s.inRange(float64(v)) && (s.MultipleOf == 0 || math.Mod(float64(v), s.MultipleOf) == 0) &&
+func (s dimension) accepts(v int) bool {
+	return (s.Minimum == nil || float64(v) >= *s.Minimum) && (s.Maximum == nil || float64(v) <= *s.Maximum) &&
+		(s.MultipleOf == 0 || math.Mod(float64(v), s.MultipleOf) == 0) &&
 		(len(s.Enum) == 0 || slices.Contains(s.Enum, any(float64(v))))
 }
 

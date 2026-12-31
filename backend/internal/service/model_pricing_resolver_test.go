@@ -172,9 +172,9 @@ func TestGetRequestTierPrice(t *testing.T) {
 		},
 	}
 
-	require.InDelta(t, 0.04, r.GetRequestTierPrice(resolved, "1K"), 1e-12)
-	require.InDelta(t, 0.08, r.GetRequestTierPrice(resolved, "2K"), 1e-12)
-	require.InDelta(t, 0.0, r.GetRequestTierPrice(resolved, "4K"), 1e-12)
+	require.Equal(t, testPtrFloat64(0.04), r.GetRequestTierPrice(resolved, "1K"))
+	require.Equal(t, testPtrFloat64(0.08), r.GetRequestTierPrice(resolved, "2K"))
+	require.Nil(t, r.GetRequestTierPrice(resolved, "4K"))
 }
 
 func TestGetRequestTierPriceByContext(t *testing.T) {
@@ -204,7 +204,7 @@ func TestGetRequestTierPrice_NilPerRequestPrice(t *testing.T) {
 		},
 	}
 
-	require.InDelta(t, 0.0, r.GetRequestTierPrice(resolved, "1K"), 1e-12)
+	require.Nil(t, r.GetRequestTierPrice(resolved, "1K"))
 }
 
 // ===========================================================================
@@ -448,10 +448,10 @@ func TestResolve_WithChannelOverride_ImageTierLabels(t *testing.T) {
 		GroupID: groupIDPtr(),
 	})
 
-	require.InDelta(t, 0.04, r.GetRequestTierPrice(resolved, "1K"), 1e-12)
-	require.InDelta(t, 0.08, r.GetRequestTierPrice(resolved, "2K"), 1e-12)
-	require.InDelta(t, 0.16, r.GetRequestTierPrice(resolved, "4K"), 1e-12)
-	require.InDelta(t, 0.0, r.GetRequestTierPrice(resolved, "8K"), 1e-12) // not found
+	require.Equal(t, testPtrFloat64(0.04), r.GetRequestTierPrice(resolved, "1K"))
+	require.Equal(t, testPtrFloat64(0.08), r.GetRequestTierPrice(resolved, "2K"))
+	require.Equal(t, testPtrFloat64(0.16), r.GetRequestTierPrice(resolved, "4K"))
+	require.Nil(t, r.GetRequestTierPrice(resolved, "8K"))
 }
 
 // ---------------------------------------------------------------------------

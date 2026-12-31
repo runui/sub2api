@@ -636,7 +636,6 @@ export interface FalProfileOptions {
   max_prompt_chars: number
   durations?: number[]
   resolutions?: string[]
-  image_sizes?: string[]
   aspect_ratios?: string[]
 }
 
@@ -645,13 +644,11 @@ export interface FalProfilePreview {
   saved?: FalProfileOptions
   profile: {
     endpoint: string
-    output: 'video' | 'image' | 'audio'
+    output: 'video' | 'audio'
     prompt_field: string
     min_prompt_chars?: number
     image_field?: string
     image_array?: boolean
-    image_optional?: boolean
-    output_formats?: string[]
     video_field?: string
     result_path: string
     duration_encoding?: string

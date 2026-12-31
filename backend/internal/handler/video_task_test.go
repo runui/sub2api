@@ -178,8 +178,9 @@ func TestFalMediaHTTP(t *testing.T) {
 				require.Contains(t, call(create, "waves", 403), "image_generation_disabled")
 				require.Zero(t, calls)
 				key.Group.AllowImageGeneration = true
+			} else {
+				require.Contains(t, call(create, "unpriced", 400), "media_price_missing")
 			}
-			require.Contains(t, call(create, "unpriced", 400), "media_price_missing")
 			require.JSONEq(t, `{"request_id":"`+task.ID+`"}`, call(create, "waves", 200))
 			key.Group.AllowImageGeneration = false
 			require.Contains(t, call(status+"/content", "", 409), "media_not_ready")
