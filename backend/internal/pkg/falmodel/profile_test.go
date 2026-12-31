@@ -93,3 +93,44 @@ func TestInferVideoEditingAndAudio(t *testing.T) {
 	require.Equal(t, "text", p.PromptField)
 	require.Equal(t, "audio", p.ResultPath)
 }
+
+func TestInferImageSizeLimitsAndPresetOptions(t *testing.T) {
+	// A shared ImageSize definition can have stricter endpoint-local bounds.
+	doc := strings.NewReplacer(`"prompt","start_image_url"`, `"prompt"`, `"video":`, `"image":`,
+		`"resolution":{"type":"string","enum":["480P","768P"],"default":"768P"}`, `"image_size":{
+			"oneOf":[{"$ref":"#/components/schemas/ImageSize"},{"type":"string","enum":["auto","auto_1.5K","auto_2K"]}],
+			"x-fal":{"min_area":921600,"max_area":8294400,"max_aspect_ratio":1.5},"default":"auto_2K"},
+			"output_format":{"type":"string","enum":["jpeg","png"],"default":"png"},"max_images":{"type":"integer","minimum":1}`,
+		`"In":{`, `"ImageSize":{"properties":{"width":{"type":"integer","minimum":900},"height":{"type":"integer"}}},"In":{`).Replace(queueDoc)
+	p, err := Infer("owner/any-image", "text-to-image", json.RawMessage(doc))
+	require.NoError(t, err)
+	require.True(t, p.ImageOptional)
+	require.Equal(t, []string{"png", "jpeg"}, p.OutputFormats)
+	require.Equal(t, "auto_2K", p.Fixed["image_size"])
+	require.Equal(t, float64(1), p.Fixed["max_images"])
+	require.Contains(t, p.Options.ImageSizes, "auto_1.5K")
+	require.Contains(t, p.Options.ImageSizes, "1536x1024")
+	for _, size := range []string{"auto", "512x512", "4096x4096", "720x1280", "1920x1080"} {
+		require.NotContains(t, p.Options.ImageSizes, size)
+	}
+	options := p.Options
+	options.ImageSizes = []string{"4096x4096"}
+	require.Error(t, p.Apply(options))
+	options.ImageSizes = nil
+	require.NoError(t, p.Apply(options))
+	_, err = Infer(p.Endpoint, "text-to-image", json.RawMessage(strings.Replace(doc, `"minimum":1}`, `"minimum":2}`, 1)))
+	require.Error(t, err)
+}
+
+func TestInferImageSizeInheritedConstraintsAndLiteralPixels(t *testing.T) {
+	doc := strings.NewReplacer(`"prompt","start_image_url"`, `"prompt"`, `"video":`, `"image":`,
+		`"resolution":{"type":"string","enum":["480P","768P"],"default":"768P"}`, `"image_size":{
+			"$ref":"#/components/schemas/Size","x-fal":{"max_height":1536},"default":"1024x1024"}`,
+		`"In":{`, `"Size":{"x-fal":{"max_width":1600,"max_height":2048},"anyOf":[
+			{"properties":{"width":{"type":"integer","multipleOf":512},"height":{"type":"integer","multipleOf":512}}},
+			{"type":"string","enum":["1024x1024","2048x2048"]}]},"In":{`).Replace(queueDoc)
+	p, err := Infer("owner/image", "text-to-image", json.RawMessage(doc))
+	require.NoError(t, err)
+	require.Equal(t, []string{"1024x1024"}, p.LiteralSizes)
+	require.ElementsMatch(t, []string{"1024x1024", "1024x1536", "1536x1024"}, p.Options.ImageSizes)
+}

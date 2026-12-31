@@ -49,6 +49,20 @@ func (h *AsyncImageHandler) pollable() bool {
 // Submit accepts the same payload as the synchronous Images endpoint and
 // returns before the upstream image generation begins.
 func (h *AsyncImageHandler) Submit(c *gin.Context) {
+	h.submit(c, nil)
+}
+
+// SubmitFal keeps the standard async task ID, storage gate and result uploader.
+// Only the execution step delegates to the durable fal media worker.
+func (h *AsyncImageHandler) SubmitFal(c *gin.Context, media *VideoTaskHandler) {
+	if !media.SupportsProvider(service.PlatformFal) {
+		imageTaskError(c, service.ErrImageTaskUnavailable)
+		return
+	}
+	h.submit(c, media)
+}
+
+func (h *AsyncImageHandler) submit(c *gin.Context, media *VideoTaskHandler) {
 	if !h.enabled() {
 		imageTaskJSONError(c, http.StatusNotFound, "not_found_error", "async image tasks are not enabled")
 		return
@@ -62,11 +76,19 @@ func (h *AsyncImageHandler) Submit(c *gin.Context) {
 	if apiKey.Group != nil {
 		platform = apiKey.Group.Platform
 	}
-	if platform != service.PlatformOpenAI && platform != service.PlatformGrok {
+	if media != nil {
+		if !allowMediaSubmission(c, apiKey, "image") {
+			return
+		}
+		platform = service.PlatformFal
+	} else if platform == service.PlatformComposite {
+		platform, _ = service.ResolvedTargetPlatformFromContext(c.Request.Context())
+	}
+	if media == nil && platform != service.PlatformOpenAI && platform != service.PlatformGrok {
 		imageTaskJSONError(c, http.StatusNotFound, "not_found_error", "Images API is not supported for this platform")
 		return
 	}
-	if !service.GroupAllowsImageGeneration(apiKey.Group) {
+	if media == nil && !service.GroupAllowsImageGeneration(apiKey.Group) {
 		imageTaskJSONError(c, http.StatusForbidden, "permission_error", service.ImageGenerationPermissionMessage())
 		return
 	}
@@ -93,15 +115,39 @@ func (h *AsyncImageHandler) Submit(c *gin.Context) {
 		imageTaskJSONError(c, http.StatusBadRequest, "invalid_request_error", "streaming image requests cannot be submitted as asynchronous tasks")
 		return
 	}
-	if err := h.validateRequest(c, platform, body); err != nil {
+	var fal *service.VideoTaskRequest
+	if media != nil {
+		req, _, err := service.ParseFalImagesRequest(c, body)
+		if err != nil {
+			if middleware2.RejectRequestBodyMemoryOverload(c, err) {
+				return
+			}
+			imageTaskJSONError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
+			return
+		}
+		fal = &req
+	} else if err := h.validateRequest(c, platform, body); err != nil {
 		imageTaskJSONError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return
 	}
-	if !h.checkSecurityAuditBeforeSubmit(c, apiKey, platform, body) {
+	if !h.checkSecurityAuditBeforeSubmit(c, apiKey, platform, body, fal) {
 		return
 	}
 
-	taskCtx, recorder, cancel, err := newAsyncImageContext(c, body, h.tasks.ExecutionTimeout())
+	retainedBytes := len(body)
+	if fal != nil {
+		// The fal executor already holds the normalized input. Transfer its
+		// memory charge without retaining the original multipart/JSON body.
+		retainedBytes = len(fal.ImageInput()) + len(fal.Prompt) + len(fal.ImageSize) + len(fal.OutputFormat) + len(fal.Model) + len(fal.RoutingModel)
+		// Deferred moderation also retains a private copy of the reviewed input.
+		if raw, ok := c.Get(pendingAccountModerationContextKey); ok {
+			if pending, _ := raw.(*pendingAccountModeration); pending != nil {
+				retainedBytes += len(pending.input.Body)
+			}
+		}
+		body = nil
+	}
+	taskCtx, recorder, cancel, err := newAsyncImageContext(c, body, int64(retainedBytes), h.tasks.ExecutionTimeout())
 	if err != nil {
 		if !middleware2.RejectRequestBodyMemoryOverload(c, err) {
 			imageTaskError(c, service.ErrImageTaskUnavailable)
@@ -129,10 +175,34 @@ func (h *AsyncImageHandler) Submit(c *gin.Context) {
 		"poll_url":   pollURL,
 	})
 
-	go h.run(task.ID, platform, taskCtx, recorder, cancel)
+	execute := h.execute
+	if fal == nil {
+		// Native handlers expect the synchronous path. Preserve the original
+		// fal path for errors since gin.Context.Copy drops FullPath.
+		taskCtx.Request.URL.Path = strings.TrimSuffix(taskCtx.Request.URL.Path, "/async")
+	} else {
+		fal.OnTaskRecorded = func(id string) error {
+			// The media job has already been persisted. Keep its ID available
+			// for recovery even if the wait or the subsequent upload fails.
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(taskCtx.Request.Context()), 3*time.Second)
+			defer cancel()
+			if err := h.tasks.LinkMediaRequest(ctx, task.ID, id); err != nil {
+				logger.L().Warn("image_task.media_link_failed", zap.String("task_id", task.ID), zap.String("request_id", id), zap.Error(err))
+				return err
+			}
+			return nil
+		}
+		execute = func(_ string, c *gin.Context) {
+			if key, subject, ok := videoTaskIdentity(c); ok {
+				// Only pass the result URL to the existing object storage uploader.
+				media.create(c, key, subject, service.PlatformFal, *fal, "url")
+			}
+		}
+	}
+	go h.run(task.ID, platform, taskCtx, recorder, cancel, execute)
 }
 
-func (h *AsyncImageHandler) checkSecurityAuditBeforeSubmit(c *gin.Context, apiKey *service.APIKey, platform string, body []byte) bool {
+func (h *AsyncImageHandler) checkSecurityAuditBeforeSubmit(c *gin.Context, apiKey *service.APIKey, platform string, body []byte, fal *service.VideoTaskRequest) bool {
 	if h == nil || h.openAI == nil {
 		return true
 	}
@@ -143,7 +213,9 @@ func (h *AsyncImageHandler) checkSecurityAuditBeforeSubmit(c *gin.Context, apiKe
 	}
 	model := ""
 	moderationBody := body
-	if platform == service.PlatformGrok {
+	if fal != nil {
+		model, moderationBody = fal.Model, mediaModerationBody(*fal)
+	} else if platform == service.PlatformGrok {
 		parsed := service.ParseGrokMediaRequest(c.GetHeader("Content-Type"), body)
 		model, moderationBody = parsed.Model, parsed.ModerationBody()
 	} else if h.openAI.gatewayService != nil {
@@ -227,7 +299,7 @@ func (h *AsyncImageHandler) executeWithGateway(platform string, c *gin.Context) 
 	h.openAI.Images(c)
 }
 
-func (h *AsyncImageHandler) run(taskID, platform string, taskCtx *gin.Context, recorder *httptest.ResponseRecorder, cancel context.CancelFunc) {
+func (h *AsyncImageHandler) run(taskID, platform string, taskCtx *gin.Context, recorder *httptest.ResponseRecorder, cancel context.CancelFunc, execute func(string, *gin.Context)) {
 	defer cancel()
 	defer func() {
 		if recovered := recover(); recovered != nil {
@@ -236,7 +308,7 @@ func (h *AsyncImageHandler) run(taskID, platform string, taskCtx *gin.Context, r
 		}
 	}()
 
-	h.execute(platform, taskCtx)
+	execute(platform, taskCtx)
 	body := bytes.TrimSpace(recorder.Body.Bytes())
 	if err := taskCtx.Request.Context().Err(); err != nil && len(body) == 0 {
 		h.failTask(taskID, http.StatusGatewayTimeout, imageTaskErrorPayload("timeout_error", "image generation task timed out"))
@@ -265,10 +337,9 @@ func (h *AsyncImageHandler) failTask(taskID string, statusCode int, taskErr json
 	}
 }
 
-func newAsyncImageContext(c *gin.Context, body []byte, timeoutDuration time.Duration) (*gin.Context, *httptest.ResponseRecorder, context.CancelFunc, error) {
-	// The task keeps body after Submit returns and the ingress reservation is
-	// released, so it holds the body, and whatever it buffers, on its own one.
-	retained, releaseBody, err := pkghttputil.DetachRequestBodyMemory(c.Request.Context(), int64(len(body)))
+func newAsyncImageContext(c *gin.Context, body []byte, retainedBytes int64, timeoutDuration time.Duration) (*gin.Context, *httptest.ResponseRecorder, context.CancelFunc, error) {
+	// The task owns its retained input after the ingress reservation is released.
+	retained, releaseBody, err := pkghttputil.DetachRequestBodyMemory(c.Request.Context(), retainedBytes)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -284,7 +355,6 @@ func newAsyncImageContext(c *gin.Context, body []byte, timeoutDuration time.Dura
 		return pkghttputil.NewPrereadBody(body), nil
 	}
 	request.ContentLength = int64(len(body))
-	request.URL.Path = strings.TrimSuffix(request.URL.Path, "/async")
 
 	taskCtx := c.Copy()
 	recorder := httptest.NewRecorder()

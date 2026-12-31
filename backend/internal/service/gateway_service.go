@@ -1065,6 +1065,7 @@ func NewGatewayService(
 	if compositeResolver != nil {
 		compositeResolver.SetModelOwnershipResolver(svc.resolveCompositeModelOwnership)
 		compositeResolver.videoOwnershipResolver = svc.resolveVideoModelOwnership
+		compositeResolver.falImageResolver = svc.resolveFalImageOwnership
 	}
 	svc.userGroupRateResolver = newUserGroupRateResolver(
 		userGroupRateRepo,

@@ -97,7 +97,28 @@ func RegisterGatewayRoutes(
 		return getGroupPlatform(c) == service.PlatformOpenAI
 	}
 	imagesHandler := func(c *gin.Context) {
-		switch getGroupPlatform(c) {
+		platform := getGroupPlatform(c)
+		if target, _ := service.ResolvedTargetPlatformFromContext(c.Request.Context()); target == service.PlatformFal {
+			platform = target
+		}
+		async := strings.HasSuffix(c.FullPath(), "/async")
+		if platform == service.PlatformFal {
+			if async {
+				h.AsyncImage.SubmitFal(c, h.VideoTask)
+			} else {
+				h.VideoTask.FalImages(c)
+			}
+			return
+		}
+		// Only a matching durable fal task can consume a deferred denial.
+		if middleware.RejectVideoTaskSpendingDenial(c) {
+			return
+		}
+		if async {
+			h.AsyncImage.Submit(c)
+			return
+		}
+		switch platform {
 		case service.PlatformOpenAI:
 			h.OpenAIGateway.Images(c)
 		case service.PlatformGrok:
@@ -331,8 +352,8 @@ func RegisterGatewayRoutes(
 		})
 		gateway.POST("/images/generations", imagesHandler)
 		gateway.POST("/images/edits", imagesHandler)
-		gateway.POST("/images/generations/async", h.AsyncImage.Submit)
-		gateway.POST("/images/edits/async", h.AsyncImage.Submit)
+		gateway.POST("/images/generations/async", imagesHandler)
+		gateway.POST("/images/edits/async", imagesHandler)
 		gateway.GET("/images/tasks/:task_id", h.AsyncImage.Get)
 		gateway.POST("/images/batches", h.BatchImage.Submit)
 		gateway.GET("/images/batches", h.BatchImage.List)
@@ -499,8 +520,8 @@ func RegisterGatewayRoutes(
 	})
 	rootRoute(http.MethodPost, "/images/generations", bodyLimit, imagesHandler)
 	rootRoute(http.MethodPost, "/images/edits", bodyLimit, imagesHandler)
-	rootRoute(http.MethodPost, "/images/generations/async", bodyLimit, h.AsyncImage.Submit)
-	rootRoute(http.MethodPost, "/images/edits/async", bodyLimit, h.AsyncImage.Submit)
+	rootRoute(http.MethodPost, "/images/generations/async", bodyLimit, imagesHandler)
+	rootRoute(http.MethodPost, "/images/edits/async", bodyLimit, imagesHandler)
 	rootRoute(http.MethodGet, "/images/tasks/:task_id", bodyLimit, h.AsyncImage.Get)
 	rootRoute(http.MethodPost, "/videos", bodyLimit, videoGenerationHandler)
 	rootRoute(http.MethodPost, "/videos/generations", bodyLimit, videoGenerationHandler)
@@ -746,9 +767,20 @@ func compositeTargetPlatformMiddleware(
 	}
 	return func(c *gin.Context) {
 		apiKey, ok := middleware.GetAPIKeyFromContext(c)
-		if !ok || apiKey == nil || apiKey.Group == nil || apiKey.Group.Platform != service.PlatformComposite {
+		if !ok || apiKey == nil || apiKey.Group == nil {
 			c.Next()
 			return
+		}
+		concrete := apiKey.Group.Platform != service.PlatformComposite
+		if concrete {
+			// Only standard Images requests may use a bound fal mapping in a
+			// concrete group. Leave batch and all other protocols untouched.
+			switch strings.TrimPrefix(c.FullPath(), "/v1") {
+			case "/images/generations", "/images/edits", "/images/generations/async", "/images/edits/async":
+			default:
+				c.Next()
+				return
+			}
 		}
 		// 暂存文件无需模型路由，视频创建由专用 handler 在幂等重放检查后解析路由。
 		if c.Request == nil || c.Request.Method == http.MethodGet ||
@@ -772,7 +804,12 @@ func compositeTargetPlatformMiddleware(
 		routePath := c.FullPath()
 		model := requestmodel.FromBodyForRoute(routePath, c.GetHeader("Content-Type"), body)
 		if model != "" {
-			decision, err := resolver.Resolve(c.Request.Context(), apiKey.Group.ID, model, compositeRouteEndpointForPath(c.Request.URL.Path))
+			var decision service.CompositeRouteDecision
+			if concrete {
+				decision, err = resolver.ResolveFalImageMapping(c.Request.Context(), apiKey.Group.ID, model)
+			} else {
+				decision, err = resolver.Resolve(c.Request.Context(), apiKey.Group.ID, model, compositeRouteEndpointForPath(c.Request.URL.Path))
+			}
 			if err != nil {
 				c.JSON(http.StatusInternalServerError, gin.H{"error": gin.H{"type": "server_error", "message": "Failed to resolve composite model route"}})
 				c.Abort()
@@ -781,7 +818,7 @@ func compositeTargetPlatformMiddleware(
 			// 含 OAuth 账号的跨平台歧义是分组配置错误：拒绝而不是放行。否则未解析的
 			// 请求落到默认 Anthropic handler，handler 再按模型名前缀另猜平台，
 			// OAuth 凭据被送进不匹配的协议管线（如 ChatGPT token 发往 Anthropic）。
-			if decision.OAuthAmbiguous() {
+			if decision.OAuthAmbiguous() || !concrete && decision.Endpoint == service.CompositeRouteEndpointImages && decision.Reason == service.CompositeRouteReasonAmbiguous {
 				service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalModelConfiguration)
 				c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": gin.H{"type": "invalid_request_error", "message": decision.AmbiguousMessage()}})
 				return

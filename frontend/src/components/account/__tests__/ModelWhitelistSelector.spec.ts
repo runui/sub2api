@@ -112,6 +112,32 @@ function findModelRow(wrapper: ReturnType<typeof mountSelector>, modelId: string
 }
 
 describe('ModelWhitelistSelector', () => {
+  it('shows edit capabilities and keeps explicit sizes opt-in on an older fal profile', async () => {
+    const id = 'owner/image/edit'
+    const entry = { id, status: 'active', ready: true, can_import: true, source: 'fal_schema', category: 'image-to-image', operations: ['image.generate'] }
+    const saved = { max_prompt_chars: 100 }
+    const profile = {
+      endpoint: id, output: 'image', prompt_field: 'prompt', image_field: 'image_urls', image_array: true,
+      output_formats: ['png', 'jpeg'], result_path: 'images.0', options: { ...saved, image_sizes: ['auto_1.5K', '1024x1024'] }
+    }
+    getModelCatalog.mockReset().mockResolvedValue({ models: [id], capabilities: [entry] })
+    previewFalProfile.mockResolvedValueOnce({ profile, version: 'v2', saved })
+    const wrapper = mountSelector({ platform: 'fal', accountId: 44 })
+    await flushPromises()
+    await wrapper.get('[data-testid="fal-profile"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('/v1/images/edits')
+    expect(wrapper.text()).not.toContain('/v1/images/generations')
+    expect(wrapper.text()).toContain('png, jpeg')
+    const sizes = wrapper.findAll('section input')[1]
+    expect((sizes.element as HTMLInputElement).value).toBe('')
+    await sizes.setValue('auto_1.5K，1024x1024')
+    await wrapper.get('[data-testid="save-fal-profile"]').trigger('click')
+    await flushPromises()
+    expect(saveFalProfile).toHaveBeenCalledWith(44, id, 'v2', profile.options)
+    saveFalProfile.mockClear()
+  })
+
   it('inspects, narrows and removes a shared fal contract independently of the whitelist', async () => {
     const id = 'fal-ai/minimax/image-01'
     const entry = { id, status: 'active', ready: false, can_import: true, source: 'fal_catalog', category: 'text-to-image', operations: ['image.generate'], reason: 'operation_not_supported' }
@@ -128,6 +154,7 @@ describe('ModelWhitelistSelector', () => {
     await wrapper.get('[data-testid="fal-profile"]').trigger('click')
     await flushPromises()
     expect(previewFalProfile).toHaveBeenCalledWith(44, id)
+    expect(wrapper.text()).toContain('/v1/images/generations')
     expect(wrapper.text()).toContain('/v1/media/image/generations')
     const fields = wrapper.findAll('section input')
     await fields[0].setValue('100')

@@ -155,8 +155,11 @@ func IsCompositeRouteEndpoint(endpoint string) bool {
 	}
 }
 
-// IsCompositeRouteTarget keeps video-only providers out of non-video routes.
+// fal only accepts the two media protocols, never a text or catch-all route.
 func IsCompositeRouteTarget(endpoint, platform string) bool {
+	if platform == PlatformFal && normalizeCompositeRouteEndpoint(endpoint) == CompositeRouteEndpointImages {
+		return true
+	}
 	if normalizeCompositeRouteEndpoint(endpoint) == CompositeRouteEndpointVideos {
 		return supportsVideoRoutePlatform(platform)
 	}

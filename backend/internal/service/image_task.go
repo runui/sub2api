@@ -32,7 +32,8 @@ var (
 // ImageTaskRecord is the private Redis representation of an asynchronous image
 // request. Ownership fields are intentionally omitted from the public view.
 type ImageTaskRecord struct {
-	ExecutionUntil int64 `json:"execution_until,omitempty"`
+	ExecutionUntil int64  `json:"execution_until,omitempty"`
+	MediaRequestID string `json:"media_request_id,omitempty"`
 	// An upload claim is private. A reader sees processing until its owner
 	// publishes a terminal record. Never re-upload after a lost response.
 	UploadClaim string          `json:"upload_claim,omitempty"`
@@ -51,17 +52,18 @@ type ImageTaskRecord struct {
 
 // ImageTask is the API-safe task representation returned to callers.
 type ImageTask struct {
-	ID          string          `json:"id"`
-	TaskID      string          `json:"task_id"`
-	Object      string          `json:"object"`
-	Status      string          `json:"status"`
-	HTTPStatus  int             `json:"http_status,omitempty"`
-	ImageURL    string          `json:"image_url,omitempty"`
-	Result      json.RawMessage `json:"result,omitempty"`
-	Error       json.RawMessage `json:"error,omitempty"`
-	CreatedAt   int64           `json:"created_at"`
-	CompletedAt *int64          `json:"completed_at,omitempty"`
-	ExpiresAt   int64           `json:"expires_at"`
+	ID             string          `json:"id"`
+	TaskID         string          `json:"task_id"`
+	MediaRequestID string          `json:"media_request_id,omitempty"`
+	Object         string          `json:"object"`
+	Status         string          `json:"status"`
+	HTTPStatus     int             `json:"http_status,omitempty"`
+	ImageURL       string          `json:"image_url,omitempty"`
+	Result         json.RawMessage `json:"result,omitempty"`
+	Error          json.RawMessage `json:"error,omitempty"`
+	CreatedAt      int64           `json:"created_at"`
+	CompletedAt    *int64          `json:"completed_at,omitempty"`
+	ExpiresAt      int64           `json:"expires_at"`
 }
 
 type ImageTaskOwner struct {
@@ -190,6 +192,43 @@ func (s *ImageTaskService) Create(ctx context.Context, owner ImageTaskOwner) (*I
 		return nil, ErrImageTaskUnavailable.WithCause(err)
 	}
 	return imageTaskToPublic(task), nil
+}
+
+// LinkMediaRequest preserves the durable job ID across worker restarts, wait
+// timeouts and upload failures. The existing ownership check still protects
+// both the async record and the media download. Never extend the task TTL.
+func (s *ImageTaskService) LinkMediaRequest(ctx context.Context, id, requestID string) error {
+	task, err := s.pending(ctx, id)
+	if err != nil {
+		return err
+	}
+	if task == nil || requestID == "" {
+		return ErrImageTaskUnavailable
+	}
+	if task.MediaRequestID == requestID {
+		return nil
+	}
+	if task.MediaRequestID != "" {
+		return ErrImageTaskUnavailable
+	}
+	next := *task
+	next.MediaRequestID = requestID
+	linked, err := s.store.CompareAndSwap(ctx, task, &next, 0)
+	if err != nil {
+		return imageTaskStoreError(err)
+	}
+	if !linked {
+		// A polling timeout or a competing writer can win the CAS. Only an
+		// identical link on a still-live record permits a new paid submission.
+		current, err := s.pending(ctx, id)
+		if err != nil {
+			return err
+		}
+		if current == nil || current.MediaRequestID != requestID {
+			return ErrImageTaskUnavailable
+		}
+	}
+	return nil
 }
 
 func (s *ImageTaskService) Get(ctx context.Context, owner ImageTaskOwner, id string) (*ImageTask, error) {
@@ -336,17 +375,18 @@ func imageTaskToPublic(task *ImageTaskRecord) *ImageTask {
 		return nil
 	}
 	return &ImageTask{
-		ID:          task.ID,
-		TaskID:      task.ID,
-		Object:      "image.generation.task",
-		Status:      task.Status,
-		HTTPStatus:  task.HTTPStatus,
-		ImageURL:    firstImageTaskURL(task.Result),
-		Result:      task.Result,
-		Error:       task.Error,
-		CreatedAt:   task.CreatedAt,
-		CompletedAt: task.CompletedAt,
-		ExpiresAt:   task.ExpiresAt,
+		ID:             task.ID,
+		TaskID:         task.ID,
+		MediaRequestID: task.MediaRequestID,
+		Object:         "image.generation.task",
+		Status:         task.Status,
+		HTTPStatus:     task.HTTPStatus,
+		ImageURL:       firstImageTaskURL(task.Result),
+		Result:         task.Result,
+		Error:          task.Error,
+		CreatedAt:      task.CreatedAt,
+		CompletedAt:    task.CompletedAt,
+		ExpiresAt:      task.ExpiresAt,
 	}
 }
 

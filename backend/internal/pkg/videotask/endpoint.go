@@ -1,6 +1,6 @@
 package videotask
 
-// Use one canonical ingress per output in the usage log. Video submissions
+// Default ingress paths for tasks without an explicit origin. Video submissions
 // through the older /videos aliases are recorded under VideoGenerationPath.
 const (
 	VideoGenerationPath = "/v1/videos/generations"

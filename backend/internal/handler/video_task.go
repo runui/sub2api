@@ -68,7 +68,18 @@ func (h *VideoTaskHandler) Create(c *gin.Context, provider, model, routingModel 
 	}
 	if key, subject, ok := videoTaskIdentity(c); ok {
 		mediaType, _, _ := mime.ParseMediaType(c.GetHeader("Content-Type"))
-		h.create(c, key, subject, provider, model, routingModel, mediaType, body)
+		if strings.HasPrefix(mediaType, "multipart/") {
+			videoTaskError(c, http.StatusBadRequest, "invalid_request_error", "", "Send a JSON media generation request", "")
+			return
+		}
+		req, err := parseVideoTaskRequest(body)
+		if err != nil {
+			videoTaskError(c, http.StatusBadRequest, "invalid_request_error", "", err.Error(), "")
+			return
+		}
+		// Output is bound by the route, never by a user-controlled JSON field.
+		req.Model, req.RoutingModel, req.MediaType = model, routingModel, videotask.MediaOutput(c.FullPath())
+		h.create(c, key, subject, provider, req, "")
 	}
 }
 
@@ -103,61 +114,82 @@ func (h *VideoTaskHandler) tryReplay(c *gin.Context, key *service.APIKey, model,
 	return true
 }
 
-func (h *VideoTaskHandler) create(c *gin.Context, key *service.APIKey, subject middleware.AuthSubject, provider, model, routingModel, mediaType string, body []byte) {
+// Check before creating an async Images record as well as when executing it.
+// A subscription never authorizes a fal balance reservation.
+func allowMediaSubmission(c *gin.Context, key *service.APIKey, output string) bool {
 	if key.Status == service.StatusAPIKeyExpired || key.IsExpired() {
 		videoTaskError(c, http.StatusForbidden, "authentication_error", "API_KEY_EXPIRED", "API key has expired", "")
-		return
+		return false
 	}
-	if key.Group == nil || key.Group.ID != *key.GroupID {
+	if key.GroupID == nil || key.Group == nil || key.Group.ID != *key.GroupID {
 		writeVideoTaskServiceError(c, service.ErrVideoTaskNotFound, "")
-		return
+		return false
 	}
-	// Output is bound by the route, never by a user-controlled JSON field.
-	output := videotask.MediaOutput(c.FullPath())
 	if output == "image" && !service.GroupAllowsImageGeneration(key.Group) {
 		videoTaskError(c, http.StatusForbidden, "permission_error", "image_generation_disabled", "Image generation is not enabled for this group", "")
-		return
+		return false
 	}
 	if output == "" && !key.Group.AllowVideoGeneration {
 		writeVideoTaskServiceError(c, service.ErrVideoGenerationDisabled, "")
-		return
-	}
-	if strings.HasPrefix(mediaType, "multipart/") {
-		videoTaskError(c, http.StatusBadRequest, "invalid_request_error", "", "Send a JSON media generation request", "")
-		return
-	}
-	req, err := parseVideoTaskRequest(body)
-	if err != nil {
-		videoTaskError(c, http.StatusBadRequest, "invalid_request_error", "", err.Error(), "")
-		return
+		return false
 	}
 	subscription, _ := middleware.GetSubscriptionFromContext(c)
 	if subscription != nil || key.Group.IsSubscriptionType() {
 		videoTaskError(c, http.StatusBadRequest, "invalid_request_error", "", "Media generation requires a balance-billed group", "")
-		return
+		return false
 	}
-	req.Model, req.UserID, req.APIKeyID, req.GroupID = model, subject.UserID, key.ID, *key.GroupID
-	req.APIKey, req.RoutingModel = key, routingModel
-	req.MediaType = output
 	if values := c.Request.Header.Values("Idempotency-Key"); len(values) > 1 {
 		videoTaskError(c, http.StatusBadRequest, "invalid_request_error", "", "Send only one Idempotency-Key header", "")
+		return false
+	}
+	return true
+}
+
+// All fal entry points share admission, moderation, concurrency and one task
+// submission. Only the Images protocol waits for the worker's settled result.
+func (h *VideoTaskHandler) create(c *gin.Context, key *service.APIKey, subject middleware.AuthSubject, provider string, req service.VideoTaskRequest, imageFormat string) {
+	model, output := req.Model, req.MediaType
+	if !allowMediaSubmission(c, key, output) {
 		return
 	}
+	req.APIKey, req.UserID, req.APIKeyID, req.GroupID = key, subject.UserID, key.ID, *key.GroupID
 	req.IdempotencyKey = strings.TrimSpace(c.GetHeader("Idempotency-Key"))
 	setOpsRequestContext(c, model, false)
 	setOpsEndpointContext(c, "", int16(service.RequestTypeSync))
+	if imageFormat != "" {
+		if req.IdempotencyKey != "" {
+			task, found, err := h.tasks.Replay(c.Request.Context(), req)
+			if err != nil {
+				writeVideoTaskServiceError(c, err, task.ID)
+				return
+			}
+			if found {
+				h.writeFalImage(c, task, imageFormat)
+				return
+			}
+		}
+		if middleware.RejectVideoTaskSpendingDenial(c) {
+			return
+		}
+	}
 	if h.gateway != nil {
 		reqLog := requestLogger(c, "handler.video_task.create", zap.Int64("user_id", subject.UserID), zap.Int64("api_key_id", key.ID), zap.String("model", model))
 		// The existing moderation protocol accepts text and still images. A
 		// source video is passed to fal only, never fetched as a still image.
-		moderation := service.OpenAIImagesRequest{Prompt: req.Prompt}
-		if req.ImageURL != "" {
-			moderation.InputImageURLs = []string{req.ImageURL}
+		// Async submissions already audited this input. Avoid serializing the
+		// same inline image again, while still running the account gate below.
+		if !c.GetBool(securityAuditCompletedContextKey) {
+			decision := h.gateway.checkSecurityAudit(c, reqLog, key, subject, service.ContentModerationProtocolOpenAIImages, model, mediaModerationBody(req))
+			if decision != nil && !decision.AllowNextStage {
+				h.gateway.openAISecurityAuditError(c, decision)
+				return
+			}
 		}
-		decision := h.gateway.checkSecurityAudit(c, reqLog, key, subject, service.ContentModerationProtocolOpenAIImages, model, moderation.ModerationBody())
-		if decision != nil && !decision.AllowNextStage {
-			h.gateway.openAISecurityAuditError(c, decision)
-			return
+		req.BeforeSubmit = func(accountID int64) error {
+			if d := checkSelectedAccountModeration(c, accountID); d != nil && !d.AllowNextStage {
+				return &accountModerationBlockedError{decision: d}
+			}
+			return nil
 		}
 		billing := h.gateway.billingCacheService
 		if billing == nil || key.User == nil || h.gateway.concurrencyHelper == nil {
@@ -182,7 +214,7 @@ func (h *VideoTaskHandler) create(c *gin.Context, key *service.APIKey, subject m
 			defer release()
 		}
 		ctx := c.Request.Context()
-		if err := billing.CheckBillingEligibility(ctx, key.User, key, key.Group, subscription, service.QuotaPlatform(ctx, key)); err != nil {
+		if err := billing.CheckBillingEligibility(ctx, key.User, key, key.Group, nil, service.VideoTaskQuotaPlatform(provider)); err != nil {
 			status, code, message, retryAfter := billingErrorDetails(err)
 			if retryAfter > 0 {
 				c.Header("Retry-After", strconv.Itoa(retryAfter))
@@ -194,10 +226,27 @@ func (h *VideoTaskHandler) create(c *gin.Context, key *service.APIKey, subject m
 
 	task, err := h.tasks.Submit(c.Request.Context(), provider, req)
 	if err != nil {
+		var blocked *accountModerationBlockedError
+		if errors.As(err, &blocked) {
+			h.gateway.openAISecurityAuditError(c, blocked.decision)
+			return
+		}
 		writeVideoTaskServiceError(c, err, task.ID)
 		return
 	}
+	if imageFormat != "" {
+		h.writeFalImage(c, task, imageFormat)
+		return
+	}
 	writeVideoTaskAcknowledgment(c, task.ID)
+}
+
+func mediaModerationBody(req service.VideoTaskRequest) []byte {
+	moderation := service.OpenAIImagesRequest{Prompt: req.Prompt}
+	if source := req.ImageInput(); source != "" {
+		moderation.InputImageURLs = []string{source}
+	}
+	return moderation.ModerationBody()
 }
 
 func writeVideoTaskAcknowledgment(c *gin.Context, id string) {
@@ -470,7 +519,7 @@ const taskSubmissionUnknown = "Submission outcome unknown. Check the request sta
 
 // Retain the established machine-readable error codes on the video API.
 func taskCode(c *gin.Context, suffix string) string {
-	if strings.HasPrefix(c.FullPath(), "/v1/media/") {
+	if strings.HasPrefix(c.FullPath(), "/v1/media/") || strings.Contains(c.Request.URL.Path, "/images/") {
 		return "media_" + suffix
 	}
 	return "video_" + suffix
@@ -513,6 +562,11 @@ func videoTaskError(c *gin.Context, status int, errorType, code, message, id str
 	response := gin.H{"error": payload}
 	if id != "" {
 		response["request_id"] = id
+		if strings.HasSuffix(c.Request.URL.Path, "/async") {
+			// Async Images persists only the inner error. Keep the durable ID
+			// available if the client must check an uncertain submission.
+			payload["request_id"] = id
+		}
 	}
 	c.Header("Cache-Control", "no-store")
 	c.JSON(status, response)

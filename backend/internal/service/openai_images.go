@@ -221,6 +221,28 @@ func (r *OpenAIImagesRequest) StickySessionSeed() string {
 }
 
 func (s *OpenAIGatewayService) ParseOpenAIImagesRequest(c *gin.Context, body []byte) (*OpenAIImagesRequest, error) {
+	req, err := parseImagesRequest(c, body, false)
+	if err != nil {
+		return nil, err
+	}
+	applyOpenAIImagesDefaults(req)
+	// Composite middleware preserves multipart bodies, including their public
+	// alias. Validate and forward the resolved model without altering uploads.
+	if platform, _ := ResolvedTargetPlatformFromContext(c.Request.Context()); platform == PlatformOpenAI {
+		if model, ok := ResolvedUpstreamModelFromContext(c.Request.Context()); ok {
+			req.Model = model
+		}
+	}
+	if err := validateCompatibleImagesModel(req.Model); err != nil {
+		return nil, err
+	}
+	req.SizeTier = normalizeOpenAIImageSizeTier(req.Size)
+	req.RequiredCapability = classifyOpenAIImagesCapability(req)
+	return req, nil
+}
+
+// Decode the Images wire format before applying provider-specific model rules.
+func parseImagesRequest(c *gin.Context, body []byte, fal bool) (*OpenAIImagesRequest, error) {
 	if c == nil || c.Request == nil {
 		return nil, fmt.Errorf("missing request context")
 	}
@@ -244,7 +266,7 @@ func (s *OpenAIGatewayService) ParseOpenAIImagesRequest(c *gin.Context, body []b
 	mediaType, _, err := mime.ParseMediaType(contentType)
 	if err == nil && strings.EqualFold(mediaType, "multipart/form-data") {
 		req.Multipart = true
-		if parseErr := parseOpenAIImagesMultipartRequest(body, contentType, req); parseErr != nil {
+		if parseErr := parseImagesMultipartRequest(body, contentType, req, fal); parseErr != nil {
 			return nil, parseErr
 		}
 	} else {
@@ -254,24 +276,16 @@ func (s *OpenAIGatewayService) ParseOpenAIImagesRequest(c *gin.Context, body []b
 		if !gjson.ValidBytes(body) {
 			return nil, fmt.Errorf("failed to parse request body")
 		}
+		if fal {
+			if err := validateFalImageJSON(body, req); err != nil {
+				return nil, err
+			}
+		}
 		if parseErr := parseOpenAIImagesJSONRequest(body, req); parseErr != nil {
 			return nil, parseErr
 		}
 	}
 
-	applyOpenAIImagesDefaults(req)
-	// Composite middleware preserves multipart bodies, including their public
-	// alias. Validate and forward the resolved model without altering uploads.
-	if platform, _ := ResolvedTargetPlatformFromContext(c.Request.Context()); platform == PlatformOpenAI {
-		if model, ok := ResolvedUpstreamModelFromContext(c.Request.Context()); ok {
-			req.Model = model
-		}
-	}
-	if err := validateCompatibleImagesModel(req.Model); err != nil {
-		return nil, err
-	}
-	req.SizeTier = normalizeOpenAIImageSizeTier(req.Size)
-	req.RequiredCapability = classifyOpenAIImagesCapability(req)
 	return req, nil
 }
 
@@ -439,7 +453,7 @@ func extractOpenAIImagesJSONInputURL(value gjson.Result, field string) (string, 
 	return "", fmt.Errorf("%s.image_url is required", field)
 }
 
-func parseOpenAIImagesMultipartRequest(body []byte, contentType string, req *OpenAIImagesRequest) error {
+func parseImagesMultipartRequest(body []byte, contentType string, req *OpenAIImagesRequest, fal bool) error {
 	_, params, err := mime.ParseMediaType(contentType)
 	if err != nil {
 		return fmt.Errorf("invalid multipart content-type: %w", err)
@@ -476,6 +490,10 @@ func parseOpenAIImagesMultipartRequest(body []byte, contentType string, req *Ope
 		}
 
 		fileName := strings.TrimSpace(part.FileName())
+		imagePart := name == "image" || strings.HasPrefix(name, "image[")
+		if fal && ((fileName != "" && !imagePart) || (fileName == "" && !falImageField(name))) {
+			return fmt.Errorf("unsupported fal image field %.64q", name)
+		}
 		if fileName != "" {
 			partContentType := strings.TrimSpace(part.Header.Get("Content-Type"))
 			if (name == "mask" || name == "markup") && len(data) > 0 {
@@ -496,7 +514,7 @@ func parseOpenAIImagesMultipartRequest(body []byte, contentType string, req *Ope
 					req.MarkupUpload = &upload
 				}
 			}
-			if name == "image" || strings.HasPrefix(name, "image[") {
+			if imagePart {
 				width, height := parseOpenAIImageDimensions(part.Header)
 				req.Uploads = append(req.Uploads, OpenAIImagesUpload{
 					FieldName:   name,

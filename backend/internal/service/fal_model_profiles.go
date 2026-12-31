@@ -28,6 +28,7 @@ func compileFalProfile(p falmodel.Profile) falVideoProfile {
 	o := p.Options
 	profile := falVideoProfile{Endpoint: p.Endpoint, Deployment: p.Deployment, Version: p.Version(), ResultPath: strings.Split(p.ResultPath, "."),
 		Output: p.Output, PromptField: p.PromptField, ImageField: p.ImageField, ImageAsArray: p.ImageArray, VideoField: p.VideoField,
+		ImageOptional: p.ImageOptional, OutputFormats: p.OutputFormats,
 		MinPromptChars: p.MinPromptChars, MaxPromptChars: o.MaxPromptChars, FixedFields: p.Fixed, DurationEncoding: p.DurationEncoding,
 		Durations: o.Durations, AspectRatios: o.AspectRatios, SendAspect: len(o.AspectRatios) > 0}
 	if len(profile.Durations) == 0 {
@@ -41,6 +42,20 @@ func compileFalProfile(p falmodel.Profile) falVideoProfile {
 	// and public resolution names use the gateway's lowercase convention.
 	if len(o.Resolutions) == 0 {
 		profile.Resolutions = []string{""}
+		// Preserve the original auto price and fixed default. Every explicit
+		// preset or pixel pair is a separate tier, never an auto fallback.
+		if p.Output == "image" && len(o.ImageSizes) > 0 {
+			profile.ImageSizes = make(map[string]any, len(o.ImageSizes))
+			for _, size := range o.ImageSizes {
+				key := strings.ToLower(size)
+				profile.Resolutions = append(profile.Resolutions, key)
+				if w, h, ok := falmodel.PixelSize(key); ok && !slices.Contains(p.LiteralSizes, size) {
+					profile.ImageSizes[key] = map[string]int{"width": w, "height": h}
+				} else {
+					profile.ImageSizes[key] = size
+				}
+			}
+		}
 	} else {
 		wire := make(map[string]string, len(o.Resolutions))
 		for _, v := range o.Resolutions {

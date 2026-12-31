@@ -18,7 +18,7 @@ func NewID() string { return idPrefix + uuid.NewString() }
 func IsID(id string) bool { return strings.HasPrefix(id, idPrefix) }
 
 type Task struct {
-	MediaType                                                                                 string
+	MediaType, InboundEndpoint                                                                string
 	QuotedAmountUSD                                                                           float64
 	Provider, ProfileVersion, ResultPath                                                      string
 	ID, Model, Endpoint, Resolution, State, ResultURL, ErrorCode, IdempotencyKey, Fingerprint string
@@ -44,7 +44,7 @@ func NewStore(db *sql.DB) *Store { return &Store{db: db} }
 
 const taskColumns = `id, model, endpoint, resolution, state, result_url, error_code, idempotency_key, fingerprint,
 	user_id, api_key_id, group_id, subscription_id, account_id, duration, actual_duration,
-	width, height, reference, created_at, updated_at, next_poll_at, COALESCE(lease_token::text, ''), provider, profile_version, result_path, quoted_amount_usd, media_type`
+	width, height, reference, created_at, updated_at, next_poll_at, COALESCE(lease_token::text, ''), provider, profile_version, result_path, quoted_amount_usd, media_type, inbound_endpoint`
 
 func scanTask(row interface{ Scan(...any) error }) (Task, error) {
 	var t Task
@@ -52,7 +52,7 @@ func scanTask(row interface{ Scan(...any) error }) (Task, error) {
 	err := row.Scan(&t.ID, &t.Model, &t.Endpoint, &t.Resolution, &t.State, &t.ResultURL, &t.ErrorCode,
 		&t.IdempotencyKey, &t.Fingerprint, &t.UserID, &t.APIKeyID, &t.GroupID, &t.SubscriptionID,
 		&t.AccountID, &t.Duration, &t.ActualDuration, &t.Width, &t.Height, &t.Reference,
-		&t.CreatedAt, &t.UpdatedAt, &next, &t.LeaseToken, &t.Provider, &t.ProfileVersion, &t.ResultPath, &t.QuotedAmountUSD, &t.MediaType)
+		&t.CreatedAt, &t.UpdatedAt, &next, &t.LeaseToken, &t.Provider, &t.ProfileVersion, &t.ResultPath, &t.QuotedAmountUSD, &t.MediaType, &t.InboundEndpoint)
 	if err != nil {
 		return Task{}, err
 	}
@@ -67,12 +67,12 @@ func (s *Store) Create(ctx context.Context, task Task) (Task, bool, error) {
 	}
 	t, err := scanTask(s.db.QueryRowContext(ctx, `
 		INSERT INTO video_tasks (id, model, endpoint, resolution, idempotency_key, fingerprint,
-			user_id, api_key_id, group_id, subscription_id, account_id, duration, provider, profile_version, result_path, quoted_amount_usd, media_type)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+			user_id, api_key_id, group_id, subscription_id, account_id, duration, provider, profile_version, result_path, quoted_amount_usd, media_type, inbound_endpoint)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
 		ON CONFLICT (user_id, api_key_id, group_id, idempotency_key) WHERE idempotency_key <> '' DO NOTHING
 		RETURNING `+taskColumns, task.ID, task.Model, task.Endpoint, task.Resolution,
 		task.IdempotencyKey, task.Fingerprint, task.UserID, task.APIKeyID, task.GroupID,
-		task.SubscriptionID, task.AccountID, task.Duration, task.Provider, task.ProfileVersion, task.ResultPath, task.QuotedAmountUSD, task.MediaType))
+		task.SubscriptionID, task.AccountID, task.Duration, task.Provider, task.ProfileVersion, task.ResultPath, task.QuotedAmountUSD, task.MediaType, task.InboundEndpoint))
 	if !errors.Is(err, sql.ErrNoRows) {
 		return t, err == nil, err
 	}

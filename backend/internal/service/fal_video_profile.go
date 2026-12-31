@@ -23,6 +23,9 @@ type falVideoProfile struct {
 	Endpoint, Version, ImageField   string
 	Deployment                      string
 	ImageAsArray                    bool
+	ImageOptional                   bool
+	ImageSizes                      map[string]any
+	OutputFormats                   []string
 	Durations                       []int
 	DefaultDuration                 int
 	DurationEncoding                string
@@ -103,7 +106,7 @@ func prepareFalMedia(model string, req VideoTaskRequest, profiles falVideoRegist
 	if err != nil {
 		return profile, input, nil, err
 	}
-	if (profile.ImageField != "") != (input.ImageURL != "") || (profile.VideoField != "") != (req.VideoURL != "") {
+	if (profile.ImageField == "" && input.ImageURL != "") || (profile.ImageField != "" && !profile.ImageOptional && input.ImageURL == "") || (profile.VideoField != "") != (req.VideoURL != "") {
 		return profile, input, nil, fmt.Errorf("%w: media input does not match this model", ErrVideoTaskInvalid)
 	}
 	if chars := utf8.RuneCountInString(input.Prompt); chars < profile.MinPromptChars || profile.MaxPromptChars > 0 && chars > profile.MaxPromptChars {
@@ -117,6 +120,12 @@ func prepareFalMedia(model string, req VideoTaskRequest, profiles falVideoRegist
 	}
 	if !slices.Contains(profile.Durations, input.Duration) {
 		return profile, input, nil, fmt.Errorf("%w: duration must be one of %v", ErrVideoTaskInvalid, profile.Durations)
+	}
+	if profile.Output == "image" {
+		input.Resolution = strings.ToLower(input.Resolution)
+		if err := profile.resolveImageSize(req.ImageSize, &input); err != nil {
+			return profile, input, nil, err
+		}
 	}
 	if input.Resolution == "" {
 		input.Resolution = profile.DefaultResolution
@@ -146,6 +155,17 @@ func prepareFalMedia(model string, req VideoTaskRequest, profiles falVideoRegist
 	for key, value := range profile.FixedFields {
 		payload[key] = value
 	}
+	if size, ok := profile.ImageSizes[input.Resolution]; ok {
+		payload["image_size"] = size
+	}
+	if req.OutputFormat != "" {
+		// Standard Images normalizes case, but fal enums are case sensitive.
+		i := slices.IndexFunc(profile.OutputFormats, func(v string) bool { return strings.EqualFold(v, req.OutputFormat) })
+		if i < 0 {
+			return profile, input, nil, fmt.Errorf("%w: unsupported output_format", ErrVideoTaskInvalid)
+		}
+		payload["output_format"] = profile.OutputFormats[i]
+	}
 	switch profile.DurationEncoding {
 	case "seconds_suffix":
 		payload["duration"] = strconv.Itoa(input.Duration) + "s"
@@ -160,7 +180,7 @@ func prepareFalMedia(model string, req VideoTaskRequest, profiles falVideoRegist
 	if profile.SendAspect {
 		payload["aspect_ratio"] = input.AspectRatio
 	}
-	if profile.ImageField != "" {
+	if profile.ImageField != "" && input.ImageURL != "" {
 		// Reference endpoints accept a list. The gateway validates and bills one image.
 		if profile.ImageAsArray {
 			payload[profile.ImageField] = []string{input.ImageURL}

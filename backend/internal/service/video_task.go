@@ -33,7 +33,12 @@ var (
 )
 
 type VideoTaskRequest struct {
-	MediaType, VideoURL                                              string
+	MediaType, VideoURL                      string
+	InboundEndpoint, ImageSize, OutputFormat string
+	// Only the Images parser can populate this validated inline upload.
+	inlineImage                                                      string
+	BeforeSubmit                                                     func(accountID int64) error  `json:"-"`
+	OnTaskRecorded                                                   func(requestID string) error `json:"-"`
 	UserID, APIKeyID, GroupID, SubscriptionID                        int64
 	Model, Prompt, ImageURL, Resolution, AspectRatio, IdempotencyKey string
 	RoutingModel                                                     string
@@ -125,8 +130,16 @@ func validateVideoTaskInput(req VideoTaskRequest) (videoTaskInput, error) {
 			return input, fmt.Errorf("%w: media must be a public HTTPS URL", ErrVideoTaskInvalid)
 		}
 	}
+	if req.inlineImage != "" {
+		if req.output() != "image" || input.ImageURL != "" || req.VideoURL != "" {
+			return input, ErrVideoTaskInvalid
+		}
+		input.ImageURL = req.inlineImage
+	}
 	return input, nil
 }
+
+func (req VideoTaskRequest) ImageInput() string { return firstNonEmpty(req.inlineImage, req.ImageURL) }
 
 func replayVideoTask(ctx context.Context, store videoTaskReader, req VideoTaskRequest) (videotask.Task, bool, error) {
 	var empty videotask.Task
@@ -144,12 +157,20 @@ func replayVideoTask(ctx context.Context, store videoTaskReader, req VideoTaskRe
 	if err != nil || task.Fingerprint != fingerprint {
 		return empty, false, ErrVideoTaskConflict
 	}
+	if req.OnTaskRecorded != nil && req.OnTaskRecorded(task.ID) != nil {
+		return task, true, ErrVideoTaskTemporarilyUnavailable
+	}
 	return task, true, videoTaskReplayError(task)
 }
 
 func videoTaskRequestFingerprint(req VideoTaskRequest) (string, error) {
 	// Hash the original inputs, not defaults from a mutable profile.
 	input, err := validateVideoTaskInput(req)
+	if req.InboundEndpoint != "" {
+		// Include all generation options but ignore the client's download format.
+		payload, _ := json.Marshal([]string{req.InboundEndpoint, req.Model, req.ImageSize, req.OutputFormat, videoTaskFingerprint(req.Model, input)})
+		return fmt.Sprintf("v3:%x", sha256.Sum256(payload)), err
+	}
 	// Keep historical video fingerprints stable, while preventing cross-media
 	// replay and reuse of a key with a different editing source.
 	if req.output() != "video" || req.VideoURL != "" {
@@ -169,8 +190,11 @@ func videoTaskReplayError(task videotask.Task) error {
 func videoTaskFingerprint(model string, input videoTaskInput) string {
 	payload, _ := json.Marshal(input) // Input consists exclusively of strings and integers.
 	// Idempotency describes the client input, not current routing or pricing.
-	hash := sha256.Sum256(append([]byte(model+"\x00"), payload...))
-	return "v1:" + hex.EncodeToString(hash[:])
+	// Preserve the original byte sequence without copying an inline image again.
+	hash := sha256.New()
+	hash.Write([]byte(model + "\x00"))
+	hash.Write(payload)
+	return "v1:" + hex.EncodeToString(hash.Sum(nil))
 }
 
 func settleVideoTask(ctx context.Context, billing VideoTaskBilling, usage UsageLogRepository, cache *BillingCacheService, keys *APIKeyService, t videotask.Task, success bool, upstreamID string) error {
@@ -212,7 +236,7 @@ func NewMediaTaskUsageLog(t videotask.Task, upstreamID string) *UsageLog {
 		BillingMode: &mode, MediaType: &media, CreatedAt: t.CreatedAt}
 	switch media {
 	case "image":
-		mode, path = string(BillingModeImage), videotask.ImageGenerationPath
+		mode, path = string(BillingModeImage), firstNonEmpty(t.InboundEndpoint, videotask.ImageGenerationPath)
 		// usage_logs requires a canonical tier for every generated image, even
 		// when fal offers no resolution selector or omits file dimensions.
 		var dimensions []string

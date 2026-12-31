@@ -79,7 +79,7 @@ func TestVideoTaskReplayAuthDefersOnlySpendingDenial(t *testing.T) {
 				}
 				c.Status(http.StatusNoContent)
 			}
-			for _, path := range []string{"/v1/videos/generations", "/v1/media/image/generations", "/v1/media/audio/generations"} {
+			for _, path := range []string{"/v1/videos/generations", "/v1/media/image/generations", "/v1/media/audio/generations", "/v1/images/generations", "/images/edits"} {
 				r.POST(path, handle)
 				req := httptest.NewRequest(http.MethodPost, path, nil)
 				req.Header.Set("Authorization", "Bearer "+key.Key)

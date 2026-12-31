@@ -4082,7 +4082,7 @@ import type {
   SubscriptionType,
 } from "@/types";
 import {
-  CONCRETE_PLATFORM_OPTIONS,
+  compositeRouteTargets,
   GROUP_PLATFORM_OPTIONS,
 } from "@/constants/platforms";
 import type { Column } from "@/components/common/types";
@@ -4426,11 +4426,9 @@ const platformFilterOptions = computed(() => [
   ...GROUP_PLATFORM_OPTIONS,
 ]);
 
-const compositeRoutePlatformOptions = computed(() => [
-  ...(compositeRouteForm.endpoint === "videos"
-    ? [...CONCRETE_PLATFORM_OPTIONS.filter(({ value }) => value === "grok"), { value: "fal", label: "fal" }]
-    : CONCRETE_PLATFORM_OPTIONS),
-]);
+const compositeRoutePlatformOptions = computed(() =>
+  compositeRouteTargets(compositeRouteForm.endpoint),
+);
 
 const compositeRouteEndpointOptions = computed(() => [
   { value: "any", label: t("admin.groups.compositeRoutes.endpoints.any") },
@@ -4681,6 +4679,13 @@ const compositeRouteForm = reactive<CompositeRouteFormState>({
   priority: 100,
   enabled: true,
   notes: "",
+});
+// 切换端点后，避免提交下拉框中已不可选的旧平台。
+watch(() => compositeRouteForm.endpoint, (endpoint) => {
+  const targets = compositeRoutePlatformOptions.value;
+  if (!targets.some(({ value }) => value === compositeRouteForm.target_platform)) {
+    compositeRouteForm.target_platform = endpoint === "videos" ? "grok" : "openai";
+  }
 });
 const createMessagesDispatchDefaults = createDefaultMessagesDispatchFormState();
 const editMessagesDispatchDefaults = createDefaultMessagesDispatchFormState();

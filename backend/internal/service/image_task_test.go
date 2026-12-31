@@ -80,6 +80,66 @@ func TestImageTaskServiceLifecycleAndOwnership(t *testing.T) {
 	require.NotNil(t, completed.CompletedAt)
 }
 
+func TestImageTaskServiceMediaLinkSurvivesTimeoutAndUploadFailure(t *testing.T) {
+	ctx := context.Background()
+	owner := ImageTaskOwner{UserID: 7, APIKeyID: 9}
+	for _, timeout := range []bool{true, false} {
+		store := &imageTaskMemoryStore{}
+		svc := NewImageTaskServiceWithResolver(store, func() (*ImageResultUploader, bool) { return nil, false }, time.Hour, time.Minute)
+		created, err := svc.Create(ctx, owner)
+		require.NoError(t, err)
+		require.NoError(t, svc.LinkMediaRequest(ctx, created.ID, "durable-job"))
+		require.NoError(t, svc.LinkMediaRequest(ctx, created.ID, "durable-job"))
+		require.ErrorIs(t, svc.LinkMediaRequest(ctx, created.ID, "other-job"), ErrImageTaskUnavailable)
+		require.Equal(t, time.Hour, store.ttl)
+		current, err := svc.Get(ctx, owner, created.ID)
+		require.NoError(t, err)
+		require.Equal(t, "durable-job", current.MediaRequestID)
+		require.Equal(t, ImageTaskStatusProcessing, current.Status)
+		_, err = svc.Get(ctx, ImageTaskOwner{UserID: 7, APIKeyID: 8}, created.ID)
+		require.ErrorIs(t, err, ErrImageTaskNotFound)
+		if timeout {
+			store.task.ExecutionUntil = time.Now().Add(-time.Second).UnixMilli()
+		} else {
+			require.NoError(t, svc.Complete(ctx, created.ID, http.StatusOK, json.RawMessage(`{"data":[{"url":"https://fal.media/a.png"}]}`)))
+		}
+		failed, err := svc.Get(ctx, owner, created.ID)
+		require.NoError(t, err)
+		require.Equal(t, ImageTaskStatusFailed, failed.Status)
+		require.Equal(t, "durable-job", failed.MediaRequestID)
+		require.Empty(t, failed.Result)
+		require.ErrorIs(t, svc.LinkMediaRequest(ctx, created.ID, "late-job"), ErrImageTaskUnavailable)
+	}
+}
+
+type competingImageLinkStore struct {
+	imageTaskMemoryStore
+	winner string
+}
+
+func (s *competingImageLinkStore) CompareAndSwap(ctx context.Context, before, after *ImageTaskRecord, ttl time.Duration) (bool, error) {
+	// Simulate another writer updating the Redis record between Get and CAS.
+	s.task.MediaRequestID = s.winner
+	return s.imageTaskMemoryStore.CompareAndSwap(ctx, before, after, ttl)
+}
+
+func TestImageTaskServiceMediaLinkCAS(t *testing.T) {
+	ctx := context.Background()
+	for _, winner := range []string{"same", "different"} {
+		store := &competingImageLinkStore{winner: winner}
+		svc := NewImageTaskService(store)
+		created, err := svc.Create(ctx, ImageTaskOwner{UserID: 1, APIKeyID: 2})
+		require.NoError(t, err)
+		err = svc.LinkMediaRequest(ctx, created.ID, "same")
+		if winner == "same" {
+			require.NoError(t, err)
+		} else {
+			require.ErrorIs(t, err, ErrImageTaskUnavailable)
+		}
+		require.Equal(t, winner, store.task.MediaRequestID)
+	}
+}
+
 func TestImageTaskServiceConfiguredResultTTLIsUsedForTerminalRetention(t *testing.T) {
 	store := &imageTaskMemoryStore{}
 	processingTTL := 2 * time.Hour

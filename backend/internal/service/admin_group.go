@@ -14,6 +14,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/antigravity"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/claude"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/geminicli"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
@@ -244,9 +245,13 @@ func (s *adminServiceImpl) PreviewCompositeRoute(ctx context.Context, groupID in
 	if err := s.ValidateSimpleModeGroupOperation(AdminGroupOperationCompositeRoute); err != nil {
 		return nil, err
 	}
-	if err := s.requireCompositeGroup(ctx, groupID); err != nil {
+	group, err := s.compositeGroup(ctx, groupID)
+	if err != nil {
 		return nil, err
 	}
+	// Admin previews have no API key middleware. Apply the target group's
+	// subscription and account filters to automatic Images routing as well.
+	ctx = context.WithValue(ctx, ctxkey.Group, group)
 	resolver := s.compositeResolver
 	if resolver == nil {
 		resolver = NewCompositeRouteResolver(s.compositeRouteRepo)
@@ -259,14 +264,19 @@ func (s *adminServiceImpl) PreviewCompositeRoute(ctx context.Context, groupID in
 }
 
 func (s *adminServiceImpl) requireCompositeGroup(ctx context.Context, groupID int64) error {
+	_, err := s.compositeGroup(ctx, groupID)
+	return err
+}
+
+func (s *adminServiceImpl) compositeGroup(ctx context.Context, groupID int64) (*Group, error) {
 	group, err := s.groupRepo.GetByIDLite(ctx, groupID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if group.Platform != PlatformComposite {
-		return fmt.Errorf("group %d is not a composite group", groupID)
+		return nil, fmt.Errorf("group %d is not a composite group", groupID)
 	}
-	return nil
+	return group, nil
 }
 
 func (s *adminServiceImpl) compositeRouteBelongsToGroup(ctx context.Context, groupID, routeID int64) (bool, error) {

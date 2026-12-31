@@ -1,5 +1,5 @@
 import { reactive, watchSyncEffect } from 'vue'
-import type { AccountPlatform, GroupPlatform } from '@/types'
+import type { AccountPlatform, CompositeRouteEndpoint, GroupPlatform } from '@/types'
 import { listPlatforms } from './platformCatalog'
 
 // type 别名（而非 interface）以便赋给 Select 组件的 Record<string, unknown>[] 选项类型。
@@ -18,6 +18,15 @@ export const CONCRETE_PLATFORM_OPTIONS: PlatformOption<AccountPlatform>[] = reac
 
 /** Platforms that can own a group. */
 export const GROUP_PLATFORM_OPTIONS: PlatformOption<GroupPlatform>[] = reactive([])
+
+// fal is available to the media handlers only. Keep it out of text routes and group creation.
+export function compositeRouteTargets(endpoint: CompositeRouteEndpoint): PlatformOption<AccountPlatform>[] {
+  if (endpoint !== 'images' && endpoint !== 'videos') return [...CONCRETE_PLATFORM_OPTIONS]
+  return [
+    ...CONCRETE_PLATFORM_OPTIONS.filter(({ value }) => value === 'grok' || (endpoint === 'images' && value === 'openai')),
+    { value: 'fal', label: 'fal' }
+  ]
+}
 
 watchSyncEffect(() => {
   const concrete = listPlatforms().map(spec => ({ value: spec.id, label: spec.display_name }))

@@ -211,6 +211,12 @@ func (s *FalVideoService) Submit(ctx context.Context, req VideoTaskRequest) (vid
 	}
 	defer release()
 	account, profile, input := plan.account, plan.profile, plan.input
+	// Deferred account-level moderation must precede both reservation and POST.
+	if req.BeforeSubmit != nil {
+		if err := req.BeforeSubmit(account.ID); err != nil {
+			return empty, err
+		}
+	}
 	endpoint := profile.Endpoint
 	fingerprint, err := videoTaskRequestFingerprint(req)
 	if err != nil {
@@ -219,16 +225,26 @@ func (s *FalVideoService) Submit(ctx context.Context, req VideoTaskRequest) (vid
 	task := videotask.Task{ID: videotask.NewID(), Provider: PlatformFal, Model: req.Model, Endpoint: endpoint, Resolution: input.Resolution,
 		UserID: req.UserID, APIKeyID: req.APIKeyID, GroupID: req.GroupID, AccountID: account.ID,
 		Duration: input.Duration, QuotedAmountUSD: plan.amount, IdempotencyKey: req.IdempotencyKey, Fingerprint: fingerprint,
-		ProfileVersion: profile.Version, ResultPath: strings.Join(profile.ResultPath, "."), MediaType: req.output()}
+		ProfileVersion: profile.Version, ResultPath: strings.Join(profile.ResultPath, "."), MediaType: req.output(), InboundEndpoint: req.InboundEndpoint}
 	task, created, err := s.store.Create(ctx, task)
 	if err != nil {
 		return empty, ErrVideoTaskTemporarilyUnavailable
 	}
+	if !created && task.Fingerprint != fingerprint {
+		return empty, ErrVideoTaskConflict
+	}
+	// An async client only has its Redis task ID. Do not reserve funds or POST
+	// until it can recover the durable job. Never reject another caller's job.
+	if req.OnTaskRecorded != nil && req.OnTaskRecorded(task.ID) != nil {
+		if created {
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			s.reject(cleanup, task.ID, "image_task_link_failed")
+		}
+		return task, ErrVideoTaskTemporarilyUnavailable
+	}
 	// Only the request that creates the task may reserve funds and POST to fal.
 	if !created {
-		if task.Fingerprint != fingerprint {
-			return empty, ErrVideoTaskConflict
-		}
 		return task, videoTaskReplayError(task)
 	}
 

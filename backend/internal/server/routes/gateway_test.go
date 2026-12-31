@@ -60,6 +60,37 @@ func newGatewayRoutesTestRouterWithConfig(cfg *config.Config, platform ...string
 	return router
 }
 
+func TestGatewayRoutesFalImages(t *testing.T) {
+	group := &service.Group{ID: 1, Platform: service.PlatformComposite, AllowImageGeneration: true,
+		ModelAllowlist: service.GroupModelAllowlist{Enabled: true, Models: []string{"art"}}}
+	resolver := service.NewCompositeRouteResolver(compositeRouteRepoStub{routes: []service.CompositeModelRoute{{
+		GroupID: group.ID, PublicModel: "art", UpstreamModel: "internal", Endpoint: service.CompositeRouteEndpointImages,
+		TargetPlatform: service.PlatformFal, Enabled: true,
+	}}})
+	r := gin.New()
+	// With no media executor, fal returns 503. A native or unresolved route
+	// would instead reject the model or report that async storage is off.
+	RegisterGatewayRoutes(r, &handler.Handlers{Gateway: &handler.GatewayHandler{}, OpenAIGateway: &handler.OpenAIGatewayHandler{}, AsyncImage: handler.NewAsyncImageHandler(nil, nil), VideoTask: handler.NewVideoTaskHandler(nil, nil)},
+		servermiddleware.APIKeyAuthMiddleware(func(c *gin.Context) {
+			c.Set(string(servermiddleware.ContextKeyAPIKey), &service.APIKey{ID: 3, GroupID: &group.ID, Group: group})
+			c.Set(string(servermiddleware.ContextKeyUser), servermiddleware.AuthSubject{UserID: 7})
+		}), nil, nil, nil, nil, resolver, &config.Config{Gateway: config.GatewayConfig{MaxBodySize: 1 << 20}})
+	for _, prefix := range []string{"/v1", ""} {
+		for _, path := range []string{"/images/generations", "/images/edits", "/images/generations/async", "/images/edits/async"} {
+			for _, tc := range []struct {
+				model string
+				want  int
+			}{{"art", 503}, {"internal", 404}} {
+				w := httptest.NewRecorder()
+				req := httptest.NewRequest(http.MethodPost, prefix+path, strings.NewReader(`{"model":"`+tc.model+`","prompt":"sky"}`))
+				req.Header.Set("Content-Type", "application/json")
+				r.ServeHTTP(w, req)
+				require.Equal(t, tc.want, w.Code, "%s %s", prefix+path, w.Body.String())
+			}
+		}
+	}
+}
+
 func TestGatewayRoutesFalMedia(t *testing.T) {
 	group := &service.Group{ID: 1, Platform: service.PlatformComposite, ModelAllowlist: service.GroupModelAllowlist{Enabled: true, Models: []string{"waves"}}}
 	r := gin.New()

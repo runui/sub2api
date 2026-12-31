@@ -15,10 +15,12 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/falvideo"
 )
 
-// Options are the editable part of a contract. The first value is the default.
+// The first option is the default except for ImageSizes, which contains
+// explicit alternatives to the endpoint's pinned default.
 type Options struct {
 	Durations      []int    `json:"durations,omitempty"`
 	Resolutions    []string `json:"resolutions,omitempty"`
+	ImageSizes     []string `json:"image_sizes,omitempty"`
 	AspectRatios   []string `json:"aspect_ratios,omitempty"`
 	MaxPromptChars int      `json:"max_prompt_chars,omitempty"`
 }
@@ -31,6 +33,9 @@ type Profile struct {
 	PromptField      string         `json:"prompt_field"`
 	ImageField       string         `json:"image_field,omitempty"`
 	ImageArray       bool           `json:"image_array,omitempty"`
+	ImageOptional    bool           `json:"image_optional,omitempty"`
+	LiteralSizes     []string       `json:"literal_sizes,omitempty"`
+	OutputFormats    []string       `json:"output_formats,omitempty"`
 	VideoField       string         `json:"video_field,omitempty"`
 	DurationEncoding string         `json:"duration_encoding,omitempty"`
 	MinPromptChars   int            `json:"min_prompt_chars,omitempty"`
@@ -59,6 +64,7 @@ func subset[T comparable](selection, allowed []T) bool {
 // replace wire fields, output paths or pinned values on a newer schema.
 func (p *Profile) Apply(o Options) error {
 	if !subset(o.Durations, p.Options.Durations) || !subset(o.Resolutions, p.Options.Resolutions) || !subset(o.AspectRatios, p.Options.AspectRatios) ||
+		len(o.ImageSizes) > 0 && !subset(o.ImageSizes, p.Options.ImageSizes) ||
 		o.MaxPromptChars < max(1, p.MinPromptChars) || o.MaxPromptChars > p.Options.MaxPromptChars {
 		return fmt.Errorf("options must stay within the current fal schema")
 	}
@@ -73,9 +79,12 @@ type schema struct {
 	Required             []string          `json:"required"`
 	Items                *schema           `json:"items"`
 	AnyOf                []schema          `json:"anyOf"`
+	OneOf                []schema          `json:"oneOf"`
+	ImageLimits          imageLimits       `json:"x-fal"`
 	Enum                 []any             `json:"enum"`
 	Default              any               `json:"default"`
 	Minimum, Maximum     *float64
+	MultipleOf           float64 `json:"multipleOf"`
 	MinItems, MaxItems   *int
 	MinLength, MaxLength int
 }
@@ -109,14 +118,23 @@ type document struct {
 func (d document) resolve(s schema) schema {
 	for range 8 {
 		if name, ok := strings.CutPrefix(s.Ref, "#/components/schemas/"); ok {
-			s = d.Components.Schemas[name]
+			child := d.Components.Schemas[name]
+			child.ImageLimits = child.ImageLimits.intersect(s.ImageLimits)
+			if s.Default != nil {
+				child.Default = s.Default
+			}
+			s = child
 			continue
+		}
+		if len(s.AnyOf) == 0 {
+			s.AnyOf = s.OneOf
 		}
 		if len(s.AnyOf) == 2 && (s.AnyOf[0].Type == "null" || s.AnyOf[1].Type == "null") {
 			child := s.AnyOf[0]
 			if child.Type == "null" {
 				child = s.AnyOf[1]
 			}
+			child.ImageLimits = child.ImageLimits.intersect(s.ImageLimits)
 			if s.Default != nil {
 				child.Default = s.Default
 			}
@@ -166,7 +184,8 @@ func (d document) resultPath(out schema, media string) string {
 	return ""
 }
 
-var choice = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9:_-]{0,31}$`)
+// Keep decimal tiers such as 0.5K without accepting arbitrary dotted paths.
+var choice = regexp.MustCompile(`^([a-zA-Z0-9][a-zA-Z0-9:_-]{0,31}|(auto_)?[0-9]{1,5}\.[0-9]{1,5}[kK])$`)
 
 func choices(field schema) []string {
 	if field.Type != "string" {
@@ -284,7 +303,7 @@ func fixedImageSize(s schema) (any, error) {
 	case map[string]any:
 		width, w := v["width"].(float64)
 		height, h := v["height"].(float64)
-		if w && h && len(v) == 2 && width > 0 && height > 0 && math.Trunc(width) == width && math.Trunc(height) == height {
+		if w && h && len(v) == 2 && width > 0 && height > 0 && math.Trunc(width) == width && math.Trunc(height) == height && s.ImageLimits.allows(int(width), int(height)) {
 			return v, nil
 		}
 	}
@@ -329,11 +348,12 @@ func Infer(id, category string, raw json.RawMessage) (Profile, error) {
 	if prompt.MaxLength > 0 {
 		p.Options.MaxPromptChars = min(prompt.MaxLength, 32768)
 	}
-	if strings.HasPrefix(category, "image-") || category == "reference-to-video" {
+	if p.Output == "image" || strings.HasPrefix(category, "image-") || category == "reference-to-video" {
 		p.ImageField, p.ImageArray = doc.imageField(in)
-		if p.ImageField == "" {
+		if p.ImageField == "" && category != "text-to-image" {
 			return p, fmt.Errorf("requires a supported single image input")
 		}
+		p.ImageOptional = category == "text-to-image" && p.ImageField != "" && !slices.Contains(in.Required, p.ImageField)
 	}
 	if strings.HasPrefix(category, "video-") {
 		if doc.resolve(in.Properties["video_url"]).Type != "string" {
@@ -341,19 +361,38 @@ func Infer(id, category string, raw json.RawMessage) (Profile, error) {
 		}
 		p.VideoField = "video_url"
 	}
+	p.Options.Resolutions = choices(doc.resolve(in.Properties["resolution"]))
+	p.Options.AspectRatios = choices(doc.resolve(in.Properties["aspect_ratio"]))
 	if p.Output == "image" {
-		size, err := fixedImageSize(doc.resolve(in.Properties["image_size"]))
+		sizeField := doc.resolve(in.Properties["image_size"])
+		size, err := fixedImageSize(sizeField)
 		if err != nil {
 			return p, err
 		}
 		if size != nil {
 			p.Fixed["image_size"] = size
 		}
+		// Some endpoints let image_size override resolution. Never price one
+		// selector while sending the other one to the provider.
+		if len(p.Options.Resolutions) == 0 && len(p.Options.AspectRatios) == 0 {
+			p.Options.ImageSizes, p.LiteralSizes = doc.imageSizes(sizeField)
+		} else if size != nil && len(p.Options.Resolutions) > 0 {
+			if slices.Contains(in.Required, "image_size") {
+				return p, fmt.Errorf("conflicting image size selectors")
+			}
+			delete(p.Fixed, "image_size")
+		}
+		p.OutputFormats = choices(doc.resolve(in.Properties["output_format"]))
+		if field, ok := in.Properties["limit_generations"]; ok {
+			s := doc.resolve(field)
+			if s.Type != "boolean" || len(s.Enum) > 0 && !slices.Contains(s.Enum, any(true)) {
+				return p, fmt.Errorf("cannot limit generations")
+			}
+			p.Fixed["limit_generations"] = true
+		}
 	} else {
 		p.Options.Durations, p.DurationEncoding = durationOptions(doc.resolve(in.Properties["duration"]))
 	}
-	p.Options.Resolutions = choices(doc.resolve(in.Properties["resolution"]))
-	p.Options.AspectRatios = choices(doc.resolve(in.Properties["aspect_ratio"]))
 	if max(1, len(p.Options.Durations))*max(1, len(p.Options.Resolutions))*max(1, len(p.Options.AspectRatios)) > 2048 {
 		return p, fmt.Errorf("too many output combinations")
 	}
@@ -367,7 +406,11 @@ func Infer(id, category string, raw json.RawMessage) (Profile, error) {
 			p.Fixed[key] = false
 		}
 	}
-	for _, key := range []string{"num_images", "num_videos", "num_outputs"} {
+	counts := []string{"num_images", "num_videos", "num_outputs"}
+	if p.Output == "image" {
+		counts = append(counts, "max_images")
+	}
+	for _, key := range counts {
 		if _, ok := in.Properties[key]; !ok {
 			continue
 		}

@@ -369,15 +369,23 @@ var catalogRouteEndpoints = [...]string{
 func catalogModelOperations(group *Group, platform string, textOwners, videoOwners, accounts []Account, routes []CompositeModelRoute, defaults map[string]map[string]struct{}, id string, resolver *catalogCapabilityResolver) (catalogOperation, catalogCapabilities) {
 	var ops catalogOperation
 	var capabilities catalogCapabilities
-	// The dedicated media endpoints resolve only explicit fal mappings. They
-	// do not participate in text or OpenAI-compatible image route selection.
+	// An explicit Images alias can point to a different account mapping. The
+	// dedicated media path continues to expose the original public mapping.
 	if platform == group.Platform && !group.IsSubscriptionType() {
+		imageAlias := id
+		if route, ok := matchCompositeRoute(routes, id, CompositeRouteEndpointImages); platform == PlatformComposite && ok && route.TargetPlatform == PlatformFal {
+			imageAlias = firstNonEmpty(strings.TrimSpace(route.UpstreamModel), id)
+		}
 		for i := range accounts {
 			a := &accounts[i]
 			if a.Platform != PlatformFal || len(a.falProfiles) == 0 {
 				continue
 			}
-			if target, ok := falAccountModel(a, id, "image"); ok && GroupAllowsImageGeneration(group) {
+			target, image := falAccountModel(a, imageAlias, "image")
+			if !image && imageAlias != id {
+				target, image = falAccountModel(a, id, "image")
+			}
+			if image && GroupAllowsImageGeneration(group) {
 				ops |= catalogImage
 				capabilities.image = true
 				capabilities.inputs |= catalogText

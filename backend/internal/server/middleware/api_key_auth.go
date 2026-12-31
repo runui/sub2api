@@ -404,6 +404,10 @@ func canReplayVideoTask(c *gin.Context, key *service.APIKey) bool {
 		return false
 	}
 	switch c.FullPath() {
+	case "/v1/images/generations", "/v1/images/edits", "/images/generations", "/images/edits":
+		// The Images dispatcher rejects the denial for all native providers.
+		// fal checks ownership and input fingerprint first, before any new POST.
+		return true
 	case videotask.ImageGenerationPath, videotask.AudioGenerationPath, "/v1/videos", videotask.VideoGenerationPath, "/videos", "/videos/generations":
 		return true // The video route reapplies the denial unless an owned task is replayed.
 	}

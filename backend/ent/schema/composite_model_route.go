@@ -48,8 +48,9 @@ func (CompositeModelRoute) Fields() []ent.Field {
 			MaxLen(50).
 			Default(domain.PlatformOpenAI).
 			Validate(func(s string) error {
-				// 目标平台须为平台清单中的具体平台；数据库不再维护 CHECK 约束。
-				if !domain.IsConcretePlatform(s) {
+				// fal 只提供媒体服务，不在通用平台清单中。具体端点由
+				// IsCompositeRouteTarget 校验，不能将它注册成普通网关平台。
+				if s != domain.PlatformFal && !domain.IsConcretePlatform(s) {
 					return fmt.Errorf("target_platform %q is not a concrete platform", s)
 				}
 				return nil

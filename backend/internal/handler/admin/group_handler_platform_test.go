@@ -88,11 +88,11 @@ func TestCompositeRouteTargetPlatform_RejectsComposite(t *testing.T) {
 }
 
 func TestCompositeRouteBindingAcceptsVideosAndRejectsUnknownEndpoints(t *testing.T) {
-	for _, endpoint := range []string{"videos", "vidoes"} {
+	for _, endpoint := range []string{"videos", "images", "vidoes"} {
 		body := fmt.Sprintf(`{"public_model":"alias","model":"alias","target_platform":"fal","endpoint":%q}`, endpoint)
 		for _, req := range []any{&CompositeRouteRequest{}, &CompositeRoutePreviewRequest{}} {
 			err := bindGroupPlatformJSON(t, req, body)
-			if endpoint == "videos" {
+			if endpoint == "videos" || endpoint == "images" {
 				require.NoError(t, err)
 			} else {
 				require.Error(t, err)
@@ -100,6 +100,8 @@ func TestCompositeRouteBindingAcceptsVideosAndRejectsUnknownEndpoints(t *testing
 		}
 	}
 	var req CompositeRouteRequest
-	require.Error(t, bindGroupPlatformJSON(t, &req, `{"public_model":"alias","target_platform":"fal","endpoint":"images"}`))
+	for _, endpoint := range []string{"any", "responses"} {
+		require.Error(t, bindGroupPlatformJSON(t, &req, fmt.Sprintf(`{"public_model":"alias","target_platform":"fal","endpoint":%q}`, endpoint)))
+	}
 	require.Error(t, bindGroupPlatformJSON(t, &req, `{"public_model":"alias","target_platform":"openai","endpoint":"videos"}`))
 }

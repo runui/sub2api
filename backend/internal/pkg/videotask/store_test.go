@@ -18,6 +18,7 @@ func postgresStore(t *testing.T) (*Store, context.Context) {
 	db, ctx := postgresBeforeVideoTaskMigration(t)
 	must(t, applyTaskMigration(ctx, db, "257_video_tasks.sql"))
 	must(t, applyTaskMigration(ctx, db, "262_fal_model_profiles.sql"))
+	must(t, applyTaskMigration(ctx, db, "263_fal_image_ingress.sql"))
 	return NewStore(db), ctx
 }
 
@@ -147,11 +148,12 @@ func claimNone(t *testing.T, s *Store, ctx context.Context) {
 func TestStoreKeepsImportedMediaContract(t *testing.T) {
 	s, ctx := postgresStore(t)
 	task := sampleTask("image-task", "edit-1")
+	task.InboundEndpoint = "/v1/images/edits"
 	task.MediaType, task.Duration, task.Resolution, task.ResultPath = "image", 0, "", "images.0"
 	createTask(t, s, ctx, task)
 	must(t, s.Accept(ctx, task.ID, []byte(`{"request_id":"job"}`)))
 	got := claimOne(t, s, ctx)
-	if got.MediaType != "image" || got.Duration != 0 || got.ResultPath != "images.0" || got.QuotedAmountUSD != task.QuotedAmountUSD {
+	if got.MediaType != "image" || got.InboundEndpoint != task.InboundEndpoint || got.Duration != 0 || got.ResultPath != "images.0" || got.QuotedAmountUSD != task.QuotedAmountUSD {
 		t.Fatalf("unexpected stored contract: %+v", got)
 	}
 }

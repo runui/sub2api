@@ -2146,6 +2146,19 @@ func TestAdminService_UpdateAndDeleteCompositeRouteRequireRouteOwnership(t *test
 	require.Equal(t, []int64{11}, routeRepo.deleted)
 }
 
+func TestAdminService_PreviewCompositeImagesUsesGroupRestrictions(t *testing.T) {
+	group := &Group{ID: 7, Platform: PlatformComposite, Status: StatusActive, Hydrated: true, RequireOAuthOnly: true}
+	gateway := &GatewayService{}
+	resolver := NewCompositeRouteResolver(nil)
+	resolver.falImageResolver = func(ctx context.Context, id int64, model string) (CompositeModelOwnership, error) {
+		require.Same(t, group, gateway.groupFromContext(ctx, id))
+		return CompositeModelOwnership{}, nil
+	}
+	svc := &adminServiceImpl{groupRepo: &groupRepoStubForAdmin{getByID: group}, compositeResolver: resolver}
+	_, err := svc.PreviewCompositeRoute(context.Background(), group.ID, CompositeRoutePreviewRequest{Model: "art", Endpoint: CompositeRouteEndpointImages})
+	require.NoError(t, err)
+}
+
 func TestAdminService_PreviewCompositeRouteUsesExplicitRoutes(t *testing.T) {
 	groupRepo := &groupRepoStubForAdmin{
 		getByID: &Group{ID: 7, Platform: PlatformComposite},

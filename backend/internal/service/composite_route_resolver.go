@@ -37,6 +37,7 @@ type CompositeRouteResolver struct {
 	repo                   CompositeModelRouteRepository
 	modelOwnershipResolver CompositeModelOwnershipResolver
 	videoOwnershipResolver CompositeModelOwnershipResolver
+	falImageResolver       CompositeModelOwnershipResolver
 }
 
 func NewCompositeRouteResolver(repo CompositeModelRouteRepository) *CompositeRouteResolver {
@@ -131,6 +132,18 @@ func (r *CompositeRouteResolver) Resolve(ctx context.Context, groupID int64, mod
 		}
 	}
 
+	// An exact fal image mapping outranks detection and wildcard claims. A
+	// competing exact Images provider requires an explicit route above.
+	if endpoint == CompositeRouteEndpointImages {
+		fal, err := r.ResolveFalImageMapping(ctx, groupID, model)
+		if err != nil {
+			return decision, err
+		}
+		if fal.Matched || fal.Reason == CompositeRouteReasonAmbiguous {
+			return fal, nil
+		}
+	}
+
 	var ownershipResolver CompositeModelOwnershipResolver
 	if r != nil {
 		ownershipResolver = r.modelOwnershipResolver
@@ -221,6 +234,10 @@ func matchCompositeRoute(routes []CompositeModelRoute, model, endpoint string) (
 	candidates := make([]candidate, 0, len(routes))
 	for _, route := range routes {
 		route.Endpoint = normalizeCompositeRouteEndpoint(route.Endpoint)
+		// Also enforce the media boundary for old or manually imported rows.
+		if route.TargetPlatform == PlatformFal && !IsCompositeRouteTarget(route.Endpoint, route.TargetPlatform) {
+			continue
+		}
 		// A catch-all text route (even one targeting Grok) does not declare
 		// video capability and must not shadow a video account declaration.
 		if endpoint == CompositeRouteEndpointVideos && (route.Endpoint != endpoint || !supportsVideoRoutePlatform(route.TargetPlatform)) {
